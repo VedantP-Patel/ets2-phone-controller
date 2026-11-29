@@ -107,7 +107,7 @@ echo  [OK] Controls     : %BIND_STATUS%
 :: 4. Check Phone Link (USB ADB / Wi-Fi / Hotspot)
 set "PHONE_STATUS=Wi-Fi / Phone Hotspot / USB Tethering Ready"
 if not defined ADB_EXE goto AFTER_ADB_CHECK
-for /f "tokens=1,2" %%A in ('"%ADB_EXE%" devices 2^>nul ^| findstr /R /C:"device$"') do (
+for /f "tokens=1,2" %%A in ('"%ADB_EXE%" devices 2^>nul ^| findstr /R /C:device$') do (
     set "PHONE_STATUS=USB ADB Connected ^(%%A^) - Tunnel tcp:5005 Active"
     "%ADB_EXE%" -s %%A reverse tcp:5005 tcp:5005 >nul 2>&1
     if "%ADB_LAUNCHED%"=="0" (
