@@ -297,7 +297,8 @@ fun DTile(
                     drawArc(CockpitBorder, 0f, 360f, false, style = st)
                     drawArc(accent, -90f, 360f * hold, false, style = st)
                 } else {
-                    drawArc(TextMuted, -90f, 250f, false, style = st)
+                    drawArc(TextMuted, -90f, 270f, false, style = st)
+                    drawCircle(TextMuted, 1.4.dp.toPx(), center)
                 }
             }
         }
@@ -512,6 +513,36 @@ fun DEq(active: Boolean) {
     }
 }
 
+@Composable
+private fun rememberPeakHold(current: Float, reduceMotion: Boolean): Float {
+    var peak by remember { mutableFloatStateOf(0f) }
+    var holdUntilMs by remember { mutableLongStateOf(0L) }
+    val curVal by rememberUpdatedState(current)
+    SideEffect {
+        val now = System.currentTimeMillis()
+        if (current >= peak) {
+            peak = current
+            holdUntilMs = now + 650L
+        } else if (now >= holdUntilMs) {
+            peak = current
+        }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(80L)
+            val now = System.currentTimeMillis()
+            if (peak > curVal && now >= holdUntilMs) {
+                peak = curVal
+            }
+        }
+    }
+    return animateFloatAsState(
+        targetValue = peak,
+        animationSpec = if (reduceMotion) tween(0) else tween(200, easing = FastOutSlowInEasing),
+        label = "peakHold"
+    ).value
+}
+
 /** Segmented LED RPM bar: 18 crisp cells (blue -> accent -> red) with 650ms peak-hold LED and shift flash. */
 @Composable
 fun DRpmBar(ratio: Float, modifier: Modifier = Modifier) {
@@ -519,28 +550,7 @@ fun DRpmBar(ratio: Float, modifier: Modifier = Modifier) {
     val blink = LocalBlink.current
     val reduceMotion = LocalReduceMotion.current
     val clamped = ratio.coerceIn(0f, 1f)
-
-    var peakTarget by remember { mutableFloatStateOf(0f) }
-    var peakHoldUntil by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(clamped) {
-        val now = System.currentTimeMillis()
-        if (clamped >= peakTarget) {
-            peakTarget = clamped
-            peakHoldUntil = now + 650L
-        } else if (now > peakHoldUntil) {
-            peakTarget = clamped
-        }
-        if (peakTarget > clamped) {
-            val wait = (peakHoldUntil - now).coerceAtLeast(40L)
-            delay(wait)
-            peakTarget = clamped
-        }
-    }
-    val peakDisplay by animateFloatAsState(
-        targetValue = peakTarget,
-        animationSpec = if (reduceMotion) tween(0) else tween(220, easing = FastOutSlowInEasing),
-        label = "rpmPeak"
-    )
+    val peakDisplay = rememberPeakHold(clamped, reduceMotion)
 
     Canvas(modifier = modifier.height(10.dp)) {
         val segCount = 18
@@ -582,27 +592,7 @@ fun DEvPowerBar(powerKw: Int, isRegen: Boolean, modifier: Modifier = Modifier) {
     val reduceMotion = LocalReduceMotion.current
     val regenFrac = if (powerKw < 0) ((-powerKw) / 320f).coerceIn(0f, 1f) else 0f
     val driveFrac = if (powerKw > 0) (powerKw / 550f).coerceIn(0f, 1f) else 0f
-
-    var peakDrive by remember { mutableFloatStateOf(0f) }
-    var peakDriveUntil by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(driveFrac) {
-        val now = System.currentTimeMillis()
-        if (driveFrac >= peakDrive) {
-            peakDrive = driveFrac
-            peakDriveUntil = now + 650L
-        } else if (now > peakDriveUntil) {
-            peakDrive = driveFrac
-        }
-        if (peakDrive > driveFrac) {
-            delay((peakDriveUntil - now).coerceAtLeast(40L))
-            peakDrive = driveFrac
-        }
-    }
-    val peakDisplay by animateFloatAsState(
-        targetValue = peakDrive,
-        animationSpec = if (reduceMotion) tween(0) else tween(220, easing = FastOutSlowInEasing),
-        label = "evPeak"
-    )
+    val peakDisplay = rememberPeakHold(driveFrac, reduceMotion)
     val regenWaveIdx = if (isRegen && !reduceMotion) {
         val tr = rememberInfiniteTransition(label = "regenWave")
         tr.animateFloat(0f, 6f, infiniteRepeatable(tween(520, easing = LinearEasing)), label = "regenStep").value.toInt()
@@ -751,7 +741,7 @@ private suspend fun awaitHoldConfirm(holdMs: Long, onProgress: (Float) -> Unit):
     }
 }
 
-/** Wheel angle button in the dash. Reads angle lazily inside Canvas & quantized state so parent tree doesn't recompose at IMU rate. */
+/** Wheel angle button in the dash: tap to zero immediately, hold to charge & engage Regrip Clutch. */
 @Composable
 fun DWheelCenter(
     angleDeg: Float = 0f,
@@ -764,6 +754,8 @@ fun DWheelCenter(
     isClutchActive: Boolean = false,
     onRegripClutch: (Boolean) -> Unit = {},
     angleProvider: (() -> Float)? = null,
+    steerNorm: Float = 0f,
+    steerNormProvider: (() -> Float)? = null,
     isGyroMode: Boolean = true,
     speedKmh: Float = 0f
 ) {
@@ -773,18 +765,34 @@ fun DWheelCenter(
     val scope = rememberCoroutineScope()
     val curCenter by rememberUpdatedState(onCenter)
     val curClutch by rememberUpdatedState(onRegripClutch)
-    val liveAngle by remember(angleProvider, angleDeg) {
-        derivedStateOf {
-            val raw = angleProvider?.invoke() ?: angleDeg
-            ((raw + 180f).mod(360f)) - 180f
+
+    var polledAngle by remember { mutableFloatStateOf(angleProvider?.invoke() ?: angleDeg) }
+    var polledNorm by remember { mutableFloatStateOf(steerNormProvider?.invoke() ?: steerNorm) }
+    LaunchedEffect(angleProvider, steerNormProvider) {
+        if (angleProvider == null && steerNormProvider == null) return@LaunchedEffect
+        while (true) {
+            withFrameMillis {
+                angleProvider?.let {
+                    val v = it()
+                    if (abs(v - polledAngle) >= 0.15f) polledAngle = v
+                }
+                steerNormProvider?.let {
+                    val n = it()
+                    if (abs(n - polledNorm) >= 0.004f) polledNorm = n
+                }
+            }
         }
     }
+
+    val liveAngle = if (angleProvider != null) polledAngle else angleDeg
+    val liveNorm = if (steerNormProvider != null) polledNorm else if (steerNorm != 0f) steerNorm else (liveAngle / 45f).coerceIn(-1f, 1f)
     val isCenteredNow = if (angleProvider != null) abs(liveAngle) < 1.2f else centered
     val isDriftNow = if (angleProvider != null) {
         isGyroMode && speedKmh > 35f && abs(liveAngle) in 4f..14f && stageLabel == "CENTER"
     } else drift
     val effectiveLabel = if (isDriftNow) "DRIFT?" else stageLabel
     val regripDelayMs = (holdMs * 0.65f).roundToLong().coerceIn(160L, 420L)
+    var regripHoldProgress by remember { mutableFloatStateOf(0f) }
 
     val ringColor = when {
         isClutchActive -> VolvoIceBlue
@@ -806,7 +814,15 @@ fun DWheelCenter(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var clutchEngaged = false
                     val clutchJob = scope.launch {
-                        delay(regripDelayMs)
+                        val startMs = withFrameMillis { it }
+                        while (true) {
+                            val dt = withFrameMillis { it } - startMs
+                            if (dt > 55L) {
+                                regripHoldProgress = ((dt - 55L) / (regripDelayMs - 55L).coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+                            }
+                            if (dt >= regripDelayMs) break
+                        }
+                        regripHoldProgress = 0f
                         clutchEngaged = true
                         playCue(HapticCue.SWITCH_CLICK, 0.95f)
                         curClutch(true)
@@ -818,6 +834,7 @@ fun DWheelCenter(
                         ch.consume()
                     }
                     clutchJob.cancel()
+                    regripHoldProgress = 0f
                     if (clutchEngaged) {
                         playCue(HapticCue.HOLD_CONFIRM, 0.9f)
                         curClutch(false)
@@ -842,12 +859,11 @@ fun DWheelCenter(
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.size(32.dp)) {
-                    val curDeg = angleProvider?.let { ((it() + 180f).mod(360f)) - 180f } ?: angleDeg
-                    val arcSweep = curDeg.coerceIn(-135f, 135f)
-                    if (abs(arcSweep) > 1.0f) {
+                    val arcSweep = (liveNorm.coerceIn(-1f, 1f) * 135f)
+                    if (abs(arcSweep) > 1.5f) {
                         val pad = 2.dp.toPx()
                         drawArc(
-                            color = accent.copy(alpha = 0.85f),
+                            color = accent.copy(alpha = 0.90f),
                             startAngle = -90f,
                             sweepAngle = arcSweep,
                             useCenter = false,
@@ -856,7 +872,7 @@ fun DWheelCenter(
                             style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
                         )
                     }
-                    rotate(curDeg) {
+                    rotate(liveAngle.coerceIn(-540f, 540f)) {
                         val c = Offset(size.width / 2f, size.height / 2f)
                         val st = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
                         drawCircle(TextMuted, size.width * 0.29f, c, style = st)
@@ -873,12 +889,16 @@ fun DWheelCenter(
                 Text(if (isClutchActive) "REGRIP" else effectiveLabel, color = activeCol, fontSize = 8.5.sp, lineHeight = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
             }
         }
-        Canvas(modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).size(10.dp)) {
-            val st = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
-            if (isClutchActive) {
-                drawArc(VolvoIceBlue, 0f, 360f, false, style = st)
-            } else {
-                drawArc(TextMuted.copy(alpha = 0.65f), -90f, 220f, false, style = st)
+        // Only show Regrip Clutch hold/latched ring while holding or engaged — never an idle hold-not-tap badge on tap-to-zero CENTER.
+        if (isClutchActive || regripHoldProgress > 0f) {
+            Canvas(modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).size(10.dp)) {
+                val st = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                if (isClutchActive) {
+                    drawArc(VolvoIceBlue, 0f, 360f, false, style = st)
+                } else {
+                    drawArc(CockpitBorder, 0f, 360f, false, style = st)
+                    drawArc(VolvoIceBlue, -90f, 360f * regripHoldProgress, false, style = st)
+                }
             }
         }
     }

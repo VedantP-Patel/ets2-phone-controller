@@ -188,6 +188,8 @@ class MainActivity : ComponentActivity() {
                     var prevShiftCueAudio = false
                     var hadFirstTelem = false
                     var prevBusDetected: Boolean? = null
+                    var lastUiTelemMs = 0L
+                    var lastUiTelem = telemetry
                     var latestTelem = telemetry
                     latestSchedSnapshot = tripSchedule
                     val client = UdpCockpitClient(
@@ -241,26 +243,39 @@ class MainActivity : ComponentActivity() {
                             val isBusDetected = schedSnap.isCoachSupportedByGame &&
                                 (telem.busStageCount > 0 || (telem.passengerSatisfactionPct in 0..100))
 
-                            runOnUiThread {
-                                telemetry = telem
-                                val coachSupported = tripSchedule.isCoachSupportedByGame
-                                val (nextCoachMode, nextPrevBus) = if (!coachSupported && settings.autoDetectCoachMode) {
-                                    prevBusDetected = false
-                                    false to false
-                                } else {
-                                    resolveCoachAutoDetect(
-                                        prevBusDetected = prevBusDetected,
-                                        currentBusDetected = isBusDetected,
-                                        currentCoachMode = settings.coachMode,
-                                        autoDetectEnabled = settings.autoDetectCoachMode
-                                    )
-                                }
-                                prevBusDetected = nextPrevBus
-                                if (nextCoachMode != settings.coachMode) {
-                                    val updated = settings.copy(coachMode = nextCoachMode)
-                                    settings = updated
-                                    liveCoachMode = nextCoachMode
-                                    settingsRepo.saveSettings(updated)
+                            val discreteChanged = telem.gear != lastUiTelem.gear ||
+                                telem.dashboardFlags != lastUiTelem.dashboardFlags ||
+                                telem.safetyFlags != lastUiTelem.safetyFlags ||
+                                telem.evFlags != lastUiTelem.evFlags ||
+                                telem.truckDamagePct != lastUiTelem.truckDamagePct ||
+                                telem.busStageCurrent != lastUiTelem.busStageCurrent ||
+                                telem.routeDistanceKm != lastUiTelem.routeDistanceKm ||
+                                abs(telem.speedLimitKmh - lastUiTelem.speedLimitKmh) > 0.2f
+
+                            if (discreteChanged || (nowMs - lastUiTelemMs) >= 33L) {
+                                lastUiTelemMs = nowMs
+                                lastUiTelem = telem
+                                runOnUiThread {
+                                    telemetry = telem
+                                    val coachSupported = tripSchedule.isCoachSupportedByGame
+                                    val (nextCoachMode, nextPrevBus) = if (!coachSupported && settings.autoDetectCoachMode) {
+                                        prevBusDetected = false
+                                        false to false
+                                    } else {
+                                        resolveCoachAutoDetect(
+                                            prevBusDetected = prevBusDetected,
+                                            currentBusDetected = isBusDetected,
+                                            currentCoachMode = settings.coachMode,
+                                            autoDetectEnabled = settings.autoDetectCoachMode
+                                        )
+                                    }
+                                    prevBusDetected = nextPrevBus
+                                    if (nextCoachMode != settings.coachMode) {
+                                        val updated = settings.copy(coachMode = nextCoachMode)
+                                        settings = updated
+                                        liveCoachMode = nextCoachMode
+                                        settingsRepo.saveSettings(updated)
+                                    }
                                 }
                             }
                         },
@@ -326,6 +341,7 @@ class MainActivity : ComponentActivity() {
                     onDispose {
                         audioSynth.release()
                         streamPlayer.release()
+                        hapticEngine.release()
                         steeringManager.stop()
                         client.stop()
                         udpClient = null
@@ -363,21 +379,27 @@ class MainActivity : ComponentActivity() {
                     settings = settings,
                     telemetry = telemetry,
                     onThrottleChange = {
-                        val effectiveGas = if (liveBrakeWins && brake > 0.02f) 0f else it
-                        throttle = effectiveGas
+                        val effectiveGas = if (liveBrakeWins && (udpClient?.brake ?: brake) > 0.02f) 0f else it
                         udpClient?.throttle = effectiveGas
+                        if (abs(effectiveGas - throttle) >= 0.015f || effectiveGas == 0f || effectiveGas == 1f) {
+                            throttle = effectiveGas
+                        }
                     },
                     onBrakeChange = {
-                        brake = it
                         udpClient?.brake = it
-                        if (liveBrakeWins && it > 0.02f && throttle > 0f) {
-                            throttle = 0f
+                        if (abs(it - brake) >= 0.015f || it == 0f || it == 1f) {
+                            brake = it
+                        }
+                        if (liveBrakeWins && it > 0.02f) {
                             udpClient?.throttle = 0f
+                            if (throttle > 0f) throttle = 0f
                         }
                     },
                     onClutchChange = {
-                        clutch = it
                         udpClient?.clutch = it
+                        if (abs(it - clutch) >= 0.02f || it == 0f || it == 1f) {
+                            clutch = it
+                        }
                     },
                     onButtonStateChange = { bit, pressed ->
                         if (bit in 0..MAX_CONTROL_BIT) {
@@ -493,7 +515,10 @@ class MainActivity : ComponentActivity() {
                     onPreviewSettings = { preview ->
                         hapticEngine.settings = preview
                         audioSynth.isEnabled = preview.soundEffectsEnabled
-                    }
+                    },
+                    steerNormProvider = { steeringManager.normalizedSteering },
+                    postureProvider = { steeringManager.postureLabel },
+                    biasProvider = { steeringManager.estimatedBiasDegPerSec }
                 )
             }
         }

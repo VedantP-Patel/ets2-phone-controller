@@ -603,4 +603,24 @@ class CockpitAnimationTest {
         composeRule.mainClock.advanceTimeBy(250L)
         assertEquals("ZERO_REGRIP", activeSettings.volumeKeyMode)
     }
+
+    @Test
+    fun wheelCenterRendersMultiTurnAnglesWithoutModuloWrapOrHoldBadge() {
+        composeRule.mainClock.autoAdvance = false
+        var zeroCalled = false
+        composeRule.setContent {
+            DWheelCenter(
+                holdMs = 400L,
+                onCenter = { zeroCalled = true },
+                modifier = Modifier.size(84.dp),
+                angleProvider = { 270.0f },
+                steerNormProvider = { 0.6f }
+            )
+        }
+        composeRule.mainClock.advanceTimeBy(40L)
+        composeRule.onNodeWithText("+270.0\u00B0").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Steering angle +270.0 degrees, tap to zero, hold for regrip clutch").performClick()
+        composeRule.mainClock.advanceTimeBy(40L)
+        assertTrue("Tap on DWheelCenter must trigger instant zero center", zeroCalled)
+    }
 }

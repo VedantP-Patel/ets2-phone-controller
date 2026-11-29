@@ -12,8 +12,8 @@ android {
         applicationId = "com.ets2controller"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
-        versionName = "4.1.0"
+        versionCode = 6
+        versionName = "4.1.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         vectorDrawables {

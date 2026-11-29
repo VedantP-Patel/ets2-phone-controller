@@ -122,4 +122,23 @@ class SteeringPipelineTest {
         }
         assertTrue("Higher gainScale should converge faster (${fast.biasZ} vs ${slow.biasZ})", fast.biasZ > slow.biasZ * 1.5f)
     }
+
+    @Test
+    fun accelOnlySteeringWorksBothFlatAndUprightWithoutFlatDeadlock() {
+        // Flat resting ref -> tilting right edge down (+Y increases) steers right (> 0 deg) instead of returning null
+        val flatSteerRight = QuaternionSteeringMath.computeAccelOnlySteeringDeg(
+            refGx = 0.05f, refGy = 0.02f, refGz = 9.81f,
+            curGx = 0.05f, curGy = 3.2f, curGz = 9.27f,
+            reverseLandscape = false
+        )
+        assertTrue("Flat accel roll right should yield positive steering, got $flatSteerRight", flatSteerRight > 15.0f)
+
+        // Calibrated flat, lifted upright & turned right -> auto-anchors to upright ref (-X) and steers right
+        val liftedSteer = QuaternionSteeringMath.computeAccelOnlySteeringDeg(
+            refGx = 0f, refGy = 0f, refGz = 9.81f,
+            curGx = -6.9f, curGy = -6.9f, curGz = 0f,
+            reverseLandscape = false
+        )
+        assertEquals(45.0f, liftedSteer, 2.0f)
+    }
 }

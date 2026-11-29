@@ -25,7 +25,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,6 +69,8 @@ fun DTuningScreen(
     onZeroCenterNow: () -> Unit = {},
     onSampleBias: () -> Unit = {},
     liveAngleProvider: (() -> Float)? = null,
+    postureProvider: (() -> String)? = null,
+    biasProvider: (() -> Float)? = null,
     onPreviewSettings: (ControllerSettings) -> Unit = {}
 ) {
     var s by remember { mutableStateOf(settings) }
@@ -138,6 +142,8 @@ fun DTuningScreen(
                                 postureLabel = postureLabel,
                                 liveAngleDeg = liveAngleDeg,
                                 liveAngleProvider = liveAngleProvider,
+                                postureProvider = postureProvider,
+                                biasProvider = biasProvider,
                                 estimatedBiasDegPerSec = estimatedBiasDegPerSec,
                                 isBiasSampling = isBiasSampling,
                                 onZeroCenterNow = onZeroCenterNow,
@@ -146,7 +152,11 @@ fun DTuningScreen(
                             )
                             1 -> ControlsTab(s, accent) { s = it }
                             2 -> {
+                                val playTest = LocalTestHapticCue.current
                                 val playCue = LocalHapticCue.current
+                                val fireTest: (HapticCue) -> Unit = { cue ->
+                                    if (playTest != null) playTest(cue) else playCue(cue, 1.0f)
+                                }
                                 Column(
                                     Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -177,7 +187,7 @@ fun DTuningScreen(
                                                 Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(8.dp))
                                                     .background(CockpitDeep)
                                                     .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
-                                                    .clickable { playCue(cue, 1.0f) },
+                                                    .clickable { fireTest(cue) },
                                                 Alignment.Center
                                             ) {
                                                 Text(lbl, color = TextBright, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
@@ -267,6 +277,8 @@ private fun RowScope.SteeringTab(
     postureLabel: String,
     liveAngleDeg: Float,
     liveAngleProvider: (() -> Float)?,
+    postureProvider: (() -> String)?,
+    biasProvider: (() -> Float)?,
     estimatedBiasDegPerSec: Float,
     isBiasSampling: Boolean,
     onZeroCenterNow: () -> Unit,
@@ -275,8 +287,17 @@ private fun RowScope.SteeringTab(
 ) {
     val sens = (45f / s.steeringMaxAngleDeg).coerceIn(0.5f, 2.0f)
     val playCue = LocalHapticCue.current
-    val shownAngle by remember(liveAngleProvider, liveAngleDeg) {
-        derivedStateOf { liveAngleProvider?.invoke() ?: liveAngleDeg }
+    var shownAngle by remember { mutableFloatStateOf(liveAngleProvider?.invoke() ?: liveAngleDeg) }
+    var shownPosture by remember { mutableStateOf(postureProvider?.invoke() ?: postureLabel) }
+    var shownBias by remember { mutableFloatStateOf(biasProvider?.invoke() ?: estimatedBiasDegPerSec) }
+    LaunchedEffect(liveAngleProvider, postureProvider, biasProvider) {
+        if (liveAngleProvider == null && postureProvider == null && biasProvider == null) return@LaunchedEffect
+        while (true) {
+            liveAngleProvider?.let { shownAngle = it() }
+            postureProvider?.let { shownPosture = it() }
+            biasProvider?.let { shownBias = it() }
+            delay(50L)
+        }
     }
     Column(
         Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
@@ -293,8 +314,8 @@ private fun RowScope.SteeringTab(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("$sensorTierLabel \u00B7 $postureLabel", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
-                Text("%+.1f\u00B0 \u00B7 bias %.2f\u00B0/s".format(shownAngle, estimatedBiasDegPerSec), color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Text("$sensorTierLabel \u00B7 $shownPosture", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
+                Text("%+.1f\u00B0 \u00B7 bias %.2f\u00B0/s".format(shownAngle, shownBias), color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(

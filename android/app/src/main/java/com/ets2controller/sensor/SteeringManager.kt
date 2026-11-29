@@ -123,13 +123,13 @@ class SteeringManager(context: Context) : SensorEventListener {
     private var anchoredAngleDeg: Float = 0f
     private val filter = OneEuroFilter(120f, 1.3f, 0.06f, 2.5f)
 
-    var normalizedSteering by mutableFloatStateOf(0.0f)
+    @Volatile var normalizedSteering: Float = 0.0f
         private set
 
-    var rawAngleDeg by mutableFloatStateOf(0.0f)
+    @Volatile var rawAngleDeg: Float = 0.0f
         private set
 
-    var physicalAngleDeg by mutableFloatStateOf(0.0f)
+    @Volatile var physicalAngleDeg: Float = 0.0f
         private set
 
     var sensorTierLabel by mutableStateOf(
@@ -141,13 +141,13 @@ class SteeringManager(context: Context) : SensorEventListener {
     )
         private set
 
-    var postureLabel by mutableStateOf("UPRIGHT")
+    @Volatile var postureLabel: String = "UPRIGHT"
         private set
 
     var isClutchEngaged by mutableStateOf(false)
         private set
 
-    var estimatedBiasDegPerSec by mutableFloatStateOf(0f)
+    @Volatile var estimatedBiasDegPerSec: Float = 0f
         private set
 
     var isBiasSampling by mutableStateOf(false)
@@ -200,15 +200,21 @@ class SteeringManager(context: Context) : SensorEventListener {
             rotationSensor?.let { registerSafe(it, handler) }
             gyroSensor?.let { registerSafe(it, handler) }
             uncalibGyroSensor?.let { registerSafe(it, handler) }
+            gravitySensor?.let { registerSafe(it, handler) }
+            if (!hasDedicatedGravity) {
+                accelSensor?.let { registerSafe(it, handler) }
+            }
+        } else {
+            // Gyro-less devices use hardware accelerometer directly (~100 Hz) to avoid AOSP virtual fusion stall.
+            (accelSensor ?: gravitySensor)?.let { registerSafe(it, handler) }
         }
-        gravitySensor?.let { registerSafe(it, handler) }
-        accelSensor?.let { registerSafe(it, handler) }
         updateTierLabel()
     }
 
     private fun registerSafe(sensor: Sensor, handler: Handler) {
         try {
-            sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_FASTEST, 0, handler)
+            // 10_000 us (100 Hz) matches 100 Hz uplink & prevents 500 Hz HAL overload on budget accel chips.
+            sensorManager.registerListener(this, sensor, 10_000, 0, handler)
         } catch (_: SecurityException) {
             sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME, handler)
         }
@@ -318,7 +324,7 @@ class SteeringManager(context: Context) : SensorEventListener {
                 val totalMag = sqrt(ax * ax + ay * ay + az * az)
                 lastLinearAccelError = abs(totalMag - 9.81f)
 
-                if ((!gameRotHealthy || !hasHardwareGyro) && !hasDedicatedGravity) {
+                if (!hasHardwareGyro || (!gameRotHealthy && !hasDedicatedGravity)) {
                     updateGravityVector(ax, ay, az, isCleanGravity = false, timestampNs = event.timestamp)
                 }
             }
@@ -478,11 +484,25 @@ class SteeringManager(context: Context) : SensorEventListener {
                 return
             }
             if (isClutchEngaged) return
-            val relDeg = QuaternionSteeringMath.computeGravityOnlyAngleDeg(refGravity[0], refGravity[1], gx, gy)
-            if (relDeg != null) {
-                unclampedAngleDeg = angleBaseOffsetDeg + accelUnwrapper.update(relDeg)
-                processFinalSteeringAngle(unclampedAngleDeg, timestampNs)
+            val refXyMag = sqrt(refGravity[0] * refGravity[0] + refGravity[1] * refGravity[1])
+            // If user first calibrated flat on desk and later picks phone up centered & upright, seamlessly anchor XY ref.
+            if (refXyMag < 2.2f && abs(gx) >= 5.5f && abs(gy) < 3.5f) {
+                refGravity[0] = gx
+                refGravity[1] = gy
+                refGravity[2] = gz
+                accelUnwrapper.reset(0f, unclampedAngleDeg)
             }
+            val relDeg = QuaternionSteeringMath.computeAccelOnlySteeringDeg(
+                refGx = refGravity[0],
+                refGy = refGravity[1],
+                refGz = refGravity[2],
+                curGx = gx,
+                curGy = gy,
+                curGz = gz,
+                reverseLandscape = (settings.orientationMode == "REVERSE")
+            )
+            unclampedAngleDeg = angleBaseOffsetDeg + accelUnwrapper.update(relDeg)
+            processFinalSteeringAngle(unclampedAngleDeg, timestampNs)
         }
     }
 

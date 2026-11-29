@@ -87,4 +87,13 @@ class HapticEngineTest {
         assertFalse(HapticMath.shouldAcceptTrigger(HapticCue.BLINKER_RELAY, 1100L, 1000L, 1000L, 0))
         assertTrue(HapticMath.shouldAcceptTrigger(HapticCue.BLINKER_RELAY, 1450L, 1000L, 1000L, 0))
     }
+
+    @Test
+    fun fixedAmplitudePulseWidthScalesContinuouslyWithStrength() {
+        val lowScale = HapticMath.scaleFraction(1.0f, 0.2f)
+        val highScale = HapticMath.scaleFraction(1.0f, 1.0f)
+        val lowMs = HapticMath.scalePulseMs(22L, lowScale, minMs = 10L, maxMs = 40L)
+        val highMs = HapticMath.scalePulseMs(22L, highScale, minMs = 10L, maxMs = 40L)
+        assertTrue("High strength pulse ($highMs ms) must exceed low strength pulse ($lowMs ms)", highMs > lowMs)
+    }
 }

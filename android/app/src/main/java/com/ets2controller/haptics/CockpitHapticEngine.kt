@@ -9,9 +9,11 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import com.ets2controller.config.ControllerSettings
 import com.ets2controller.network.TruckTelemetryV2
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 enum class HapticCue(
     val priority: Int,
@@ -72,6 +74,12 @@ object HapticMath {
         return (baseAmp.coerceIn(1, 255) * factor).roundToInt().coerceIn(1, 255)
     }
 
+    /** Maps hapticStrength-scaled intensity continuously into crisp pulse durations for fixed-amplitude (!hasAmp) motors. */
+    fun scalePulseMs(baseMs: Long, scale: Float, minMs: Long = 10L, maxMs: Long = 80L): Long {
+        val factor = (0.55f + 0.65f * scale.coerceIn(0.05f, 1.0f)).coerceIn(0.55f, 1.25f)
+        return (baseMs * factor).roundToLong().coerceIn(minMs, maxMs)
+    }
+
     fun isCueAllowed(cue: HapticCue, settings: ControllerSettings): Boolean {
         if (cue == HapticCue.BLINKER_RELAY) {
             return settings.hapticFeedbackEnabled && settings.blinkerHapticEnabled
@@ -121,6 +129,10 @@ class CockpitHapticEngine(context: Context) {
     private val hasSpin: Boolean
 
     private val lock = Any()
+    private val hapticExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "CockpitHapticThread").apply { priority = Thread.NORM_PRIORITY + 1 }
+    }
+    @Volatile private var released = false
     private val lastPerCueMs = LongArray(HapticCue.entries.size)
     private var lastGlobalMs = 0L
     private var lastGlobalPriority = 0
@@ -192,6 +204,27 @@ class CockpitHapticEngine(context: Context) {
         val scale = HapticMath.scaleFraction(intensity, cfg.hapticStrength)
         val effect = buildEffect(cue, scale, cfg.hapticStrength)
         dispatchEffect(effect, cue.isDrivingFfb)
+    }
+
+    /** Instant preview cue for Tuning -> Test Haptic Feel (bypasses cooldowns & priority blocking). */
+    fun playTestCue(cue: HapticCue, intensity: Float = 1.0f) {
+        if (!hasVib || released) return
+        val cfg = settings
+        if (!HapticMath.isCueAllowed(cue, cfg)) return
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            lastPerCueMs[cue.ordinal] = now
+            lastGlobalMs = now
+            lastGlobalPriority = cue.priority
+        }
+        val scale = HapticMath.scaleFraction(intensity, cfg.hapticStrength)
+        val effect = buildEffect(cue, scale, cfg.hapticStrength)
+        dispatchEffect(effect, cue.isDrivingFfb)
+    }
+
+    fun release() {
+        released = true
+        hapticExecutor.shutdown()
     }
 
     /** Legacy duration/amplitude compatibility bridge (for sliders/generic pulses). */
@@ -336,17 +369,23 @@ class CockpitHapticEngine(context: Context) {
     }
 
     private fun dispatchEffect(effect: VibrationEffect?, isDrivingFfb: Boolean) {
-        if (effect == null) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val usage = when {
-                isDrivingFfb -> VibrationAttributes.USAGE_MEDIA
-                settings.hapticFollowSystemTouch -> VibrationAttributes.USAGE_TOUCH
-                else -> VibrationAttributes.USAGE_HARDWARE_FEEDBACK
-            }
-            val attrs = VibrationAttributes.Builder().setUsage(usage).build()
-            vibrator.vibrate(effect, attrs)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator.vibrate(effect)
+        if (effect == null || released) return
+        val cfg = settings
+        hapticExecutor.execute {
+            if (released) return@execute
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val usage = when {
+                        isDrivingFfb -> VibrationAttributes.USAGE_MEDIA
+                        cfg.hapticFollowSystemTouch -> VibrationAttributes.USAGE_TOUCH
+                        else -> VibrationAttributes.USAGE_HARDWARE_FEEDBACK
+                    }
+                    val attrs = VibrationAttributes.Builder().setUsage(usage).build()
+                    vibrator.vibrate(effect, attrs)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator.vibrate(effect)
+                }
+            } catch (_: Exception) {}
         }
     }
 
@@ -434,27 +473,41 @@ class CockpitHapticEngine(context: Context) {
 
     private fun buildFixedAmplitudeWaveform(cue: HapticCue, scale: Float): VibrationEffect {
         val def = VibrationEffect.DEFAULT_AMPLITUDE
-        val durBoost = if (scale > 0.85f) 4L else 0L
+        val ms: (Long, Long, Long) -> Long = { base, min, max -> HapticMath.scalePulseMs(base, scale, min, max) }
         return when (cue) {
-            HapticCue.COLLISION_IMPACT -> VibrationEffect.createWaveform(longArrayOf(0L, 52L, 28L, 42L, 24L, 30L), -1)
-            HapticCue.EV_MOTOR_READY -> VibrationEffect.createWaveform(longArrayOf(0L, 16L, 38L, 26L), -1)
-            HapticCue.EV_REGEN_ENGAGE -> VibrationEffect.createWaveform(longArrayOf(0L, 15L, 28L, 18L, 28L, 15L), -1)
-            HapticCue.EV_TORQUE_SURGE -> VibrationEffect.createWaveform(longArrayOf(0L, 22L, 24L, 28L), -1)
+            HapticCue.COLLISION_IMPACT -> VibrationEffect.createWaveform(
+                longArrayOf(0L, ms(48L, 28L, 62L), 26L, ms(38L, 22L, 50L), 22L, ms(26L, 14L, 36L)), -1
+            )
+            HapticCue.EV_MOTOR_READY -> VibrationEffect.createWaveform(
+                longArrayOf(0L, ms(14L, 10L, 22L), 34L, ms(24L, 14L, 34L)), -1
+            )
+            HapticCue.EV_REGEN_ENGAGE -> VibrationEffect.createWaveform(
+                longArrayOf(0L, ms(14L, 9L, 20L), 24L, ms(18L, 12L, 26L), 24L, ms(14L, 9L, 20L)), -1
+            )
+            HapticCue.EV_TORQUE_SURGE -> VibrationEffect.createWaveform(
+                longArrayOf(0L, ms(20L, 12L, 28L), 22L, ms(26L, 16L, 36L)), -1
+            )
             HapticCue.OVERSPEED_WARN, HapticCue.LOW_AIR_WARN, HapticCue.LOW_BATTERY_WARN, HapticCue.REDLINE_PULSE ->
-                VibrationEffect.createWaveform(longArrayOf(0L, 20L, 55L, 24L, 55L, 20L), -1)
+                VibrationEffect.createWaveform(
+                    longArrayOf(0L, ms(18L, 11L, 26L), 52L, ms(22L, 13L, 30L), 52L, ms(18L, 11L, 26L)), -1
+                )
             HapticCue.HOLD_CONFIRM, HapticCue.TRAILER_LATCH, HapticCue.BUS_STOP_ARRIVAL, HapticCue.PARK_BRAKE_SNAP ->
-                VibrationEffect.createWaveform(longArrayOf(0L, 24L, 34L, 18L), -1)
+                VibrationEffect.createWaveform(
+                    longArrayOf(0L, ms(22L, 13L, 32L), 30L, ms(16L, 10L, 24L)), -1
+                )
             HapticCue.TRACKPAD_RCLICK, HapticCue.ACTION_CANCEL, HapticCue.PEDAL_ABS_HOT ->
-                VibrationEffect.createWaveform(longArrayOf(0L, 16L, 34L, 16L), -1)
+                VibrationEffect.createWaveform(
+                    longArrayOf(0L, ms(15L, 10L, 22L), 30L, ms(15L, 10L, 22L)), -1
+                )
             HapticCue.SUSPENSION_THUD, HapticCue.COACH_JERK ->
-                VibrationEffect.createOneShot(28L + (scale * 16).roundToInt(), def)
+                VibrationEffect.createOneShot(ms(30L, 16L, 48L), def)
             HapticCue.ROAD_SURFACE ->
-                VibrationEffect.createOneShot((16 + (scale * 10).roundToInt()).toLong(), def)
+                VibrationEffect.createOneShot(ms(16L, 10L, 26L), def)
             HapticCue.SWITCH_CLICK, HapticCue.STEP_NOTCH, HapticCue.TRACKPAD_LCLICK,
             HapticCue.STEER_CENTER, HapticCue.GEAR_SHIFT, HapticCue.PEDAL_MAX ->
-                VibrationEffect.createOneShot(22L + durBoost, def)
+                VibrationEffect.createOneShot(ms(21L, 11L, 32L), def)
             else ->
-                VibrationEffect.createOneShot(16L, def)
+                VibrationEffect.createOneShot(ms(14L, 9L, 22L), def)
         }
     }
 

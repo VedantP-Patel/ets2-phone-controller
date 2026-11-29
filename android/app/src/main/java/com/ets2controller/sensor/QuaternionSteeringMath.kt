@@ -5,6 +5,7 @@ import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -122,6 +123,45 @@ object QuaternionSteeringMath {
         val gx = curGx / curMag
         val gy = curGy / curMag
         return Math.toDegrees(atan2((rx * gy - ry * gx).toDouble(), (rx * gx + ry * gy).toDouble())).toFloat()
+    }
+
+    /**
+     * All-posture gravity steering for phones without a hardware gyroscope:
+     * - When ref was captured angled/upright (refMag >= 2.2), OR when currently held clearly upright (|curGz| < 6.0 & XY >= 5.0):
+     *   uses full 2D XY wheel rotation around +Z.
+     * - When ref was captured flat/low-angle and phone stays near-flat: maps continuous lateral handlebar roll
+     *   around the viewing axis with zero discontinuity up to +/-80 deg.
+     */
+    fun computeAccelOnlySteeringDeg(
+        refGx: Float,
+        refGy: Float,
+        refGz: Float,
+        curGx: Float,
+        curGy: Float,
+        curGz: Float,
+        reverseLandscape: Boolean = false
+    ): Float {
+        val curMag = sqrt(curGx * curGx + curGy * curGy)
+        val refMag = sqrt(refGx * refGx + refGy * refGy)
+        val isUprightNow = refMag >= 2.2f || (curMag >= 5.0f && abs(curGz) < 7.8f)
+        if (isUprightNow && curMag >= 1.8f) {
+            val rx: Float
+            val ry: Float
+            if (refMag >= 2.2f) {
+                rx = refGx / refMag
+                ry = refGy / refMag
+            } else {
+                rx = if (reverseLandscape) 1f else -1f
+                ry = 0f
+            }
+            val gx = curGx / curMag
+            val gy = curGy / curMag
+            return Math.toDegrees(atan2((rx * gy - ry * gx).toDouble(), (rx * gx + ry * gy).toDouble())).toFloat()
+        }
+        val flatSign = if (reverseLandscape) -1f else 1f
+        val dGy = (curGy - refGy) * flatSign
+        val baseSpan = sqrt(curGx * curGx + curGz * curGz).coerceAtLeast(2.5f)
+        return (Math.toDegrees(atan2(dGy.toDouble(), baseSpan.toDouble())).toFloat() * 1.45f).coerceIn(-80f, 80f)
     }
 }
 

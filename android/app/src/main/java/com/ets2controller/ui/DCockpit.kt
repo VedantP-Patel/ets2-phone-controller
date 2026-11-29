@@ -129,7 +129,10 @@ fun DesignCockpitScreen(
     isBiasSampling: Boolean = false,
     onRegripClutchChange: (Boolean) -> Unit = {},
     onSampleBiasClick: () -> Unit = {},
-    onPreviewSettings: (ControllerSettings) -> Unit = {}
+    onPreviewSettings: (ControllerSettings) -> Unit = {},
+    steerNormProvider: () -> Float = { 0f },
+    postureProvider: () -> String = { postureLabel },
+    biasProvider: () -> Float = { estimatedBiasDegPerSec }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -144,6 +147,9 @@ fun DesignCockpitScreen(
     }
     val playCue: (HapticCue, Float) -> Unit = remember(activeHapticEngine) {
         { cue, intensity -> activeHapticEngine.play(cue, intensity) }
+    }
+    val playTestCue: (HapticCue) -> Unit = remember(activeHapticEngine) {
+        { cue -> activeHapticEngine.playTestCue(cue, 1.0f) }
     }
     val buzz: (Long, Int) -> Unit = remember(activeHapticEngine) {
         { ms: Long, amp: Int -> activeHapticEngine.playOneShot(ms, amp) }
@@ -200,7 +206,7 @@ fun DesignCockpitScreen(
     val isRedline = !isEv && rpmRatio > 0.90f
     val shiftCue = !isEv && !isAuto && rpmRatio > 0.86f
     var ukAreaLatched by remember { mutableStateOf(false) }
-    LaunchedEffect(t.speedLimitKmh, t.worldX, t.worldZ) {
+    SideEffect {
         if (isInUkMapArea(t.worldX, t.worldZ) || isUkImperialLimit(t.speedLimitKmh)) ukAreaLatched = true
         else if (isContinentalMetricLimit(t.speedLimitKmh) && !isInUkMapArea(t.worldX, t.worldZ)) ukAreaLatched = false
     }
@@ -274,6 +280,7 @@ fun DesignCockpitScreen(
         LocalBlink provides blink,
         LocalBuzz provides buzz,
         LocalHapticCue provides playCue,
+        LocalTestHapticCue provides playTestCue,
         LocalAccent provides accent,
         LocalReduceMotion provides settings.reduceMotion
     ) {
@@ -429,6 +436,7 @@ fun DesignCockpitScreen(
                         speedColor = if (overspeed || isRedline) BrakePedalRed else TextBright,
                         showWheel = mode == SteerMode.GYRO,
                         angleProvider = { if (mode == SteerMode.GYRO) rawAngleProvider() else padNorm * halfLockDeg },
+                        steerNormProvider = { if (mode == SteerMode.GYRO) steerNormProvider() else padNorm },
                         speedKmh = t.speedKmh,
                         recenterLabel = recenterLabel, holdMs = holdMs,
                         onCenter = {
@@ -835,6 +843,8 @@ fun DesignCockpitScreen(
                     sensorTierLabel = sensorTierLabel,
                     postureLabel = postureLabel,
                     liveAngleProvider = rawAngleProvider,
+                    postureProvider = postureProvider,
+                    biasProvider = biasProvider,
                     estimatedBiasDegPerSec = estimatedBiasDegPerSec,
                     isBiasSampling = isBiasSampling,
                     onZeroCenterNow = onCalibrateClick,
@@ -1138,7 +1148,7 @@ private fun PadWheel(
 private fun Dash(
     modifier: Modifier, compact: Boolean, banner: Banner?, limit: Int, speed: Int, speedUnit: String, gear: String,
     rpmRatio: Float, overspeed: Boolean, rpmText: String, shake: Boolean, speedColor: Color, showWheel: Boolean,
-    angleProvider: () -> Float, speedKmh: Float, recenterLabel: String, holdMs: Long, onCenter: () -> Unit,
+    angleProvider: () -> Float, steerNormProvider: () -> Float, speedKmh: Float, recenterLabel: String, holdMs: Long, onCenter: () -> Unit,
     air: Float, airWarn: Boolean, fuel: Int, adblue: Int, brakeTemp: Int,
     routeDistKm: Int = 0, routeTimeMin: Int = 0, speedUnitMph: Boolean = false,
     onPeekChange: (Float) -> Unit = {},
@@ -1286,6 +1296,7 @@ private fun Dash(
                     isClutchActive = isClutchEngaged,
                     onRegripClutch = onRegripClutchChange,
                     angleProvider = angleProvider,
+                    steerNormProvider = steerNormProvider,
                     isGyroMode = true,
                     speedKmh = speedKmh
                 )

@@ -9,12 +9,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.dp
+import java.util.concurrent.ConcurrentHashMap
 
 /** Icon path data copied 1:1 from the design canvas (24x24 stroke icons). */
 private val ICON_PATHS: Map<String, String> = mapOf(
@@ -110,6 +112,8 @@ private val ICON_PATHS: Map<String, String> = mapOf(
     "regen" to "M13 3 7 13h4l-1 8 6-10h-4zM4 12a8 8 0 0 1 3-6.2M20 12a8 8 0 0 1-3 6.2",
 )
 
+private val PARSED_ICON_PATHS = ConcurrentHashMap<String, Path>()
+
 @androidx.compose.runtime.Composable
 fun DIcon(
     name: String,
@@ -117,7 +121,7 @@ fun DIcon(
     modifier: Modifier = Modifier.size(20.dp),
     stroke: Float = 1.9f
 ) {
-    val path = remember(name) {
+    val path = PARSED_ICON_PATHS.getOrPut(name) {
         PathParser().parsePathString(ICON_PATHS[name] ?: ICON_PATHS.getValue("gear")).toPath()
     }
     Canvas(modifier = modifier) {
@@ -136,6 +140,9 @@ val LocalBuzz = compositionLocalOf<(Long, Int) -> Unit> { { _, _ -> } }
 
 /** Semantic situation-aware haptics trigger. Provided by the cockpit screen / MainActivity. */
 val LocalHapticCue = compositionLocalOf<(com.ets2controller.haptics.HapticCue, Float) -> Unit> { { _, _ -> } }
+
+/** Instant unthrottled haptic trigger for Tuning -> Test Haptic Feel buttons. */
+val LocalTestHapticCue = compositionLocalOf<((com.ets2controller.haptics.HapticCue) -> Unit)?> { null }
 
 /** Active cluster theme accent color. Provided by the cockpit screen. */
 val LocalAccent = compositionLocalOf { com.ets2controller.ui.theme.ScaniaAmber }
