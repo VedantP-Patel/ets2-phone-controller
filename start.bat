@@ -214,26 +214,29 @@ goto MENU
 :SETUP_ANDROID_APP
 echo.
 set "READY_APK="
-if exist "%ANDROID_OUT_APK%" set "READY_APK=%ANDROID_OUT_APK%"
-if not defined READY_APK if exist "%LOCAL_APK%" set "READY_APK=%LOCAL_APK%"
-if not defined READY_APK if exist "%PC_DIR%\build\ets2-phone-controller.apk" set "READY_APK=%PC_DIR%\build\ets2-phone-controller.apk"
+set "HAS_ANDROID_SDK=0"
+if defined ANDROID_HOME if exist "%ANDROID_HOME%" set "HAS_ANDROID_SDK=1"
+if exist "%LOCALAPPDATA%\Android\Sdk" set "HAS_ANDROID_SDK=1"
+if exist "C:\android_sdk" set "HAS_ANDROID_SDK=1"
+if exist "%USERPROFILE%\Android\Sdk" set "HAS_ANDROID_SDK=1"
 
-:: If Android SDK exists, offer/try local build when no APK yet
-if not defined READY_APK if exist "%ANDROID_DIR%\build_apk.bat" (
-    if exist "%LOCALAPPDATA%\Android\Sdk" (
-        echo  [..] Android SDK found. Building fresh APK...
-        call "%ANDROID_DIR%\build_apk.bat"
-        if exist "%ANDROID_OUT_APK%" set "READY_APK=%ANDROID_OUT_APK%"
-    )
+:: Always rebuild fresh APK when source + local Android SDK exist so old APKs are never reused
+if "%HAS_ANDROID_SDK%"=="1" if exist "%ANDROID_DIR%\build_apk.bat" (
+    echo  [..] Android SDK found. Building fresh APK from source...
+    call "%ANDROID_DIR%\build_apk.bat" --no-install
+    if exist "%ANDROID_OUT_APK%" set "READY_APK=%ANDROID_OUT_APK%"
 )
 
-:: Otherwise download prebuilt APK directly from GitHub Releases
+:: Otherwise download latest prebuilt APK from GitHub Releases (falling back to cached copies if offline)
 if not defined READY_APK (
-    echo  [..] Downloading prebuilt Android APK from GitHub Releases...
+    echo  [..] Downloading latest Android APK from GitHub Releases...
     if not exist "%PC_DIR%\build" mkdir "%PC_DIR%\build"
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '%RELEASE_APK_URL%' -OutFile '%PC_DIR%\build\ets2-phone-controller.apk' -UseBasicParsing; exit 0 } catch { Write-Host $_.Exception.Message -ForegroundColor Red; exit 1 }"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '%RELEASE_APK_URL%' -OutFile '%PC_DIR%\build\ets2-phone-controller.apk' -UseBasicParsing; exit 0 } catch { Write-Host $_.Exception.Message -ForegroundColor Yellow; exit 1 }"
     if exist "%PC_DIR%\build\ets2-phone-controller.apk" set "READY_APK=%PC_DIR%\build\ets2-phone-controller.apk"
 )
+
+if not defined READY_APK if exist "%ANDROID_OUT_APK%" set "READY_APK=%ANDROID_OUT_APK%"
+if not defined READY_APK if exist "%LOCAL_APK%" set "READY_APK=%LOCAL_APK%"
 
 if not defined READY_APK (
     echo  [!!] Could not get APK automatically.
@@ -245,11 +248,12 @@ if not defined READY_APK (
 
 echo  [OK] APK Ready: %READY_APK%
 if defined ADB_EXE (
-    "%ADB_EXE%" devices 2>nul | findstr /R /C:"device$" >nul
+    "%ADB_EXE%" devices 2>nul | findstr /R /C:device$ >nul
     if not errorlevel 1 (
         echo  [..] Installing onto USB ADB phone...
+        "%ADB_EXE%" shell am force-stop com.ets2controller >nul 2>&1
         "%ADB_EXE%" install -r -d "%READY_APK%"
-        "%ADB_EXE%" shell monkey -p com.ets2controller -c android.intent.category.LAUNCHER 1 >nul 2>&1
+        "%ADB_EXE%" shell am start -n com.ets2controller/.MainActivity >nul 2>&1
         pause
         goto MENU
     )

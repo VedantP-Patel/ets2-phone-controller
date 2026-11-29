@@ -65,6 +65,7 @@ echo   Location: app\build\outputs\apk\debug\app-debug.apk
 echo =========================================================
 echo.
 
+if /I "%~1"=="--no-install" exit /b 0
 set "ADB_EXE="
 if exist "%ANDROID_HOME%\platform-tools\adb.exe" set "ADB_EXE=%ANDROID_HOME%\platform-tools\adb.exe"
 if not defined ADB_EXE (
