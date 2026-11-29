@@ -1,218 +1,222 @@
-# ETS2 Phone Controller — Complete Technical Architecture & System Reference (V3)
+# ETS2 Phone Controller — Complete Technical Architecture & System Reference (V4)
 
 > [!NOTE]
-> This technical compendium documents the **V3 Native SCS SDK architecture**, inertial steering kinematics, `0x4532`/`0x4533`/`0x4534` UDP + TCP protocol, `controls.sii` auto-binding engine, GitHub Actions release pipeline, and diagnostics for **ETS2 Phone Controller**.
+> This compendium documents the **V4 Native SCS SDK architecture**, **Posture-Invariant 3D Quaternion Swing-Twist steering**, **3-Tier Hardware-Adaptive `CockpitHapticEngine`**, **Electric Truck & Electric Bus (`AUTO | DIESEL | ELECTRIC`) support**, **`0x4532`–`0x4536` UDP + TCP protocol (`76 B` downlink)**, **ETS2 `v1.57.2.2s` + `v1.62+` dual-install support**, `controls.sii` auto-binding, and verification workflows for **ETS2 Phone Controller**.
 
 ---
 
 ## Table of Contents
-1. [Executive Summary & V3 System Architecture](#1-executive-summary--v3-system-architecture)
-2. [Inertial Fusion & Zero-Deflection Steering Engine](#2-inertial-fusion--zero-deflection-steering-engine)
-3. [Transmission (`displayed_gear`), Opticruise & Tachometer Physics](#3-transmission-displayed_gear-opticruise--tachometer-physics)
-4. [Native SCS Input + Telemetry Plugin (`ets2_phone_plugin.dll`)](#4-native-scs-input--telemetry-plugin-ets2_phone_plugindll)
-5. [ETS2 Profile Auto-Binding (`controls.sii`) & Steam Cloud Support](#5-ets2-profile-auto-binding-controlssii--steam-cloud-support)
-6. [Binary Protocol Specification (`0x4532`, `0x4533`, `0x4534`)](#6-binary-protocol-specification-0x4532-0x4533-0x4534)
-7. [Android Cockpit, Editable Quick Dock, Orientation Lock & Radio](#7-android-cockpit-editable-quick-dock-orientation-lock--radio)
-8. [Turnkey Distribution: GitHub Actions Releases, Wi-Fi APK & Firewall](#8-turnkey-distribution-github-actions-releases-wi-fi-apk--firewall)
-9. [Manual Build & Verification Commands](#9-manual-build--verification-commands)
+1. [Executive Summary & V4 System Architecture](#1-executive-summary--v4-system-architecture)
+2. [3D Posture-Invariant Quaternion Steering & Calibration Engine](#2-3d-posture-invariant-quaternion-steering--calibration-engine)
+3. [Situation-Aware Haptics (`CockpitHapticEngine`) & Static Synth Audio](#3-situation-aware-haptics-cockpithapticengine--static-synth-audio)
+4. [Transmission (`displayed_gear`), Coaches & Dual-Version (`1.57` / `1.62+`) Adaptation](#4-transmission-displayed_gear-coaches--dual-version-157--162-adaptation)
+5. [Native SCS Input + Telemetry Plugin (`ets2_phone_plugin.dll`)](#5-native-scs-input--telemetry-plugin-ets2_phone_plugindll)
+6. [Multi-Install Discovery & `controls.sii` Auto-Binding (`-homedir` + Steam Cloud)](#6-multi-install-discovery--controlssii-auto-binding--homedir--steam-cloud)
+7. [Binary Protocol Specification (`0x4532` v4, `0x4533`, `0x4534`, `0x4535`, `0x4536`)](#7-binary-protocol-specification-0x4532-v4-0x4533-0x4534-0x4535-0x4536)
+8. [Android Cockpit, `TRUCK | COACH`, Speed Units & Trackpad/Radio Overlays](#8-android-cockpit-truck--coach-speed-units--trackpadradio-overlays)
+9. [Turnkey Distribution, CI/CD & Manual Build/Test Commands](#9-turnkey-distribution-cicd--manual-buildtest-commands)
 10. [Troubleshooting Matrix & Diagnostics](#10-troubleshooting-matrix--diagnostics)
 
 ---
 
-## 1. Executive Summary & V3 System Architecture
+## 1. Executive Summary & V4 System Architecture
 
-**ETS2 Phone Controller** turns an Android phone into a responsive heavy-truck steering wheel, analog pedal set (Gas, Brake, Clutch), button box (64 buttons + customizable Quick Dock), live cab radio browser, and telemetry dashboard for *Euro Truck Simulator 2*.
+**ETS2 Phone Controller** transforms an Android smartphone into an ultra-responsive heavy-truck / motor-coach steering wheel, analog pedal set (Throttle, Brake, Clutch), 84-button switchboard + customizable Quick Dock, trackpad mouse controller, live map & stop-timetable display, and cab radio controller for *Euro Truck Simulator 2* (`v1.57.2.2s` through `v1.62+`).
 
-Unlike V1 virtual-gamepad wrappers (ViGEmBus), the **V3 system runs directly inside `eurotrucks2.exe`** as a native C++20 SCS SDK plugin ([`ets2_phone_plugin.cpp`](../pc/src/ets2_phone_plugin.cpp)), eliminating external kernel drivers while exposing exact game telemetry and 64 independent input channels.
+Unlike V1 virtual-gamepad wrappers (ViGEmBus), the **V4 system embeds directly inside `eurotrucks2.exe`** via a single native C++20 SCS SDK plugin ([`ets2_phone_plugin.cpp`](../pc/src/ets2_phone_plugin.cpp)), requiring zero kernel drivers while exposing **90 independent input channels** (`6` float axes + `84` digital buttons) and zero-copy TCP/UDP telemetry framing.
 
 ```mermaid
 flowchart TD
     subgraph Android_Phone["Android App (Jetpack Compose)"]
-        IMU["IMU Sensors (Rotation Vector / Accelerometer / Gravity)"]
-        SM["SteeringManager.kt (Dual-Anchor Fusion + 1-Euro Filter)"]
-        UI["DCockpit / QuickDock / DTuning / RadioAndNavOverlays"]
-        Audio["CockpitAudioSynthesizer + RadioStreamPlayer"]
-        Net["UdpCockpitClient.kt (UDP 5005/5006 + LAN/ADB TCP 5005)"]
+        IMU["3-Tier IMU (GameRotVec / RotVec / Gyro+Accel / Gravity)"]
+        QM["QuaternionSteeringMath (Swing-Twist + Continuous Unwrap)"]
+        SM["SteeringManager (1-Euro Filter, Posture Classifier, Bias Calib, Regrip Clutch)"]
+        HE["CockpitHapticEngine (Priority Scheduler, 3-Tier Adaptive LRA + Usage Routing)"]
+        AS["CockpitAudioSynthesizer (Pre-Allocated MODE_STATIC AudioTracks) + RadioStreamPlayer (Media3)"]
+        UI["DCockpit / QuickDock / DTuning / DataOverlay / DUiNavOverlay / DRadioOverlay"]
+        Net["UdpCockpitClient (Zero-Copy TCP/UDP Parser, 37B Uplink / 76B Downlink)"]
 
-        IMU --> SM
-        SM --> Net
+        IMU --> QM --> SM --> Net
         UI --> Net
-        Net --> Audio
+        Net --> HE
+        Net --> AS
         Net --> UI
     end
 
     subgraph Transport["Low-Latency Transport"]
-        WIFI["Wi-Fi / Phone Hotspot / USB RNDIS (UDP 5005 + Beacon 5006)"]
-        TCP_FALL["Automatic LAN TCP Fallback (Port 5005, TCP_NODELAY)"]
+        WIFI["Wi-Fi / Hotspot / USB RNDIS (UDP 5005 + Beacon 5006)"]
+        TCP_FALL["Automatic Framed TCP Fallback (Port 5005, TCP_NODELAY)"]
         ADB["USB Wired Mode (adb reverse tcp:5005 tcp:5005)"]
     end
 
     subgraph ETS2_Plugin["Native ETS2 Plugin (ets2_phone_plugin.dll)"]
-        NET_WORKER["networkWorker + beaconWorker (ETS2_COCKPIT_V3)"]
-        SCS_IN["scs_input_init (6 Analog Axes + 64 Digital Buttons)"]
-        SCS_TEL["scs_telemetry_init (Speed, RPM, displayed_gear, Fuel, Wheel/Surface Haptics)"]
-        UI_INJ["Foreground-Gated Win32 SendInput (Trailer Delivery & UI Menu D-Pad)"]
-        SII_RADIO["live_streams.sii Parser (Stations Synced Over 0x4534)"]
+        VER["SCS game_version Detector (<=1.18 Classic 1.57 | >=1.20 Coaches 1.61+)"]
+        NET_WORKER["networkWorker (90-ch Input + Reliable Non-Blocking TCP Write Loop)"]
+        SCS_IN["scs_input_init (6 Analog Axes + 84 Digital Buttons)"]
+        SCS_TEL["scs_telemetry_init (Speed, RPM, Gears, Map WorldXY, Coach Stops, Shock Peak)"]
+        UI_INJ["Foreground-Gated Win32 SendInput (Trackpad + Classic/Modern Delivery Clicks)"]
+        SII["-homedir / Documents Config (live_streams.sii + g_mph)"]
 
+        VER --> SCS_TEL
+        VER --> UI_INJ
         NET_WORKER --> SCS_IN
         NET_WORKER --> UI_INJ
         SCS_TEL --> NET_WORKER
-        SII_RADIO --> NET_WORKER
+        SII --> NET_WORKER
     end
 
     Net <==> Transport <==> NET_WORKER
 ```
 
-### Core Specifications
-| Spec | Value |
+### Core V4 Specifications
+| Component | Specification |
 |:---|:---|
-| **Control Uplink** | `29 bytes` @ 100 Hz (`0x4532` v3, 6 analog axes + 64-bit button mask + XOR) |
-| **Telemetry & Haptics Downlink** | `47 bytes` @ 40 Hz (`0x4532` v3, speed, RPM, `displayed_gear`, temps, G-force, wheel/bump rumble + XOR) |
-| **UI Navigation / Delivery** | `5 bytes` (`0x4533`, foreground-gated `SendInput` for `eurotrucks2.exe`) |
-| **Cab Radio Sync** | `0x4534` framed packets parsed from ETS2 `live_streams.sii` |
+| **Control Uplink** | `37 bytes` @ 100 Hz (`0x4532` v4: `6` analog axes + `128`-bit Lo/Hi button masks + XOR; backward-accepts `29 B` v3) |
+| **Telemetry & Haptics Downlink** | `76 bytes` @ 40 Hz (`0x4532` v4: speed, RPM, `displayed_gear`, temps, G-force, world X/Z/heading, game clock, `cruiseSpeed10`/`speedLimit10`, `evFlags`/`motorPowerKw`/`rangeKm`, collision/suspension/surface rumble + XOR; backward-compatible with `70 B` & `66 B` v4 and `47 B` v3) |
+| **UI Navigation / Delivery** | `5 bytes` (`0x4533`, foreground-gated `SendInput` adapted for `<=1.57` Classic & `1.58+` Modern UIs) |
+| **Trackpad Mouse & Scroll** | `6 bytes` (`0x4535`, relative `dx`/`dy` + Left/Right click + scroll wheel) |
+| **Cab Radio Sync** | `0x4534` (`11 B` header + UTF-8 `"name\tgenre\tcountry\turl"` + `1 B` XOR from `live_streams.sii`) |
+| **Job / Bus Schedule & Caps** | `0x4536` (`11 B` header w/ `SCHEDULE_FLAG_*` + UTF-8 job/stop timetable + `1 B` XOR) |
 | **Auto-Discovery** | `ETS2_COCKPIT_V3` UDP broadcast on port `5006` across active PC adapters |
-| **Transport Modes** | UDP `5005`, automatic LAN TCP fallback on `5005`, or USB ADB `127.0.0.1:5005` |
 
 ---
 
-## 2. Inertial Fusion & Zero-Deflection Steering Engine
+## 2. 3D Posture-Invariant Quaternion Steering & Calibration Engine
 
-Devices lacking a dedicated hardware MEMS rate gyroscope (e.g., Xiaomi phones using `virtual_gyroscope` synthesized from accelerometer differentiation) can suffer severe drift or $\pm 180^\circ$ wrap-around runaway under pitch tilt.
+To eliminate gimbal lock, pitch cross-talk, parking-lot drift, and budget-phone virtual-gyro runaway, [`SteeringManager.kt`](../android/app/src/main/java/com/ets2controller/sensor/SteeringManager.kt) and [`QuaternionSteeringMath.kt`](../android/app/src/main/java/com/ets2controller/sensor/QuaternionSteeringMath.kt) implement a 3-tier posture-invariant pipeline:
 
-[`SteeringManager.kt`](../android/app/src/main/java/com/ets2controller/sensor/SteeringManager.kt) solves this cleanly using:
-1. **Hemisphere Canonicalization + Relative Quaternion:** Computes $q_{\text{rel}} = q_{\text{base}}^{-1} \otimes q_{\text{curr}}$ (flipping sign if $q_b \cdot q_c < 0$) and extracts planar twist $\theta_{\text{twist}} = 2 \cdot \text{atan2}(r_z, r_w)$ wrapped to $[-180^\circ, +180^\circ]$.
-2. **Absolute Gravity In-Plane Anchor:** Computes $\theta_{\text{grav}} = \text{atan2}(-g_y, \sqrt{g_x^2 + g_z^2}) - \theta_{\text{base,grav}}$ so horizontal rest always resolves strictly to $0.000^\circ$. Notice both standard and reverse landscape steering respond symmetrically because `-wz` and calibrated roll are used directly.
-3. **Asymptotic Drift Bleed + Acoustic Decoupling:** Gently bleeds twist error toward gravity truth ($\delta_{\max} = 0.3^\circ/\text{s}$) only when quasi-static and while phone vibration feedback is idle.
-4. **1-Euro Adaptive Low-Pass Filter ([`OneEuroFilter.kt`](../android/app/src/main/java/com/ets2controller/sensor/OneEuroFilter.kt)):** Suppresses micro-jitter when driving straight while cutting lag during sharp turns.
-5. **Progressive / Speed-Sensitive Steering Curve & $C^2$ Quintic Deadband:** Smooth deadzone entry/exit with configurable wheel rotation (`540°–1080°`). Also supports **Touch Pad** and **Slide Strip** steering modes in the top bar.
-
----
-
-## 3. Transmission (`displayed_gear`), Opticruise & Tachometer Physics
-
-- **Coasting Fix (`displayed_gear`):** [`ets2_phone_plugin.cpp`](../pc/src/ets2_phone_plugin.cpp) subscribes to `SCS_TELEMETRY_TRUCK_CHANNEL_displayed_gear` (and `SCS_TELEMETRY_CONFIG_controls` `"shifter.type"`) rather than raw `engine_gear`, ensuring Simple Automatic transmissions hold the engaged dashboard gear (`D1..D12` / `C1..C2` / `R`) when lifting off the throttle instead of flashing `N`.
-- **Crawler + Opticruise Mapping ([`DashboardGauges.kt`](../android/app/src/main/java/com/ets2controller/ui/DashboardGauges.kt)):** Distinguishes 14+ speed heavy haulers (`C1`, `C2`, road gears `1–12`) from 12-speed boxes and displays `A/D` vs `M` prefixes dynamically.
-- **Diesel RPM Banding:** Maps RPM against green eco torque ($0–1500$ RPM), amber braking/power ($1500–2100$ RPM), and redline ($>2100$ RPM) without full-gradient squeezing bugs.
+1. **3-Tier Hardware Sensor Selection:**
+   - **Tier 1 (`GAME_ROTATION_VECTOR`):** Drift-free accel+gyro quaternion without magnetometer interference (cab speaker / magnetic phone mount immunity).
+   - **Tier 2 (`ROTATION_VECTOR`):** Mag+accel+gyro 9-DOF fallback on devices lacking `GAME_ROTATION_VECTOR`.
+   - **Tier 3 (Calibrated/Raw Gyro + Accel Complementary Filter / Gravity Fallback):** Integrates `gyroZ` with continuous stationary bias tracking + gravity pitch/roll correction; degrades gracefully to smoothed accelerometer/gravity tilt on gyroscope-less phones.
+2. **Quaternion Relative Twist & Posture Classifier:**
+   - Computes $q_{\text{rel}} = q_{\text{ref}}^{-1} \otimes q_{\text{curr}}$ and extracts wheel rotation directly via $\theta_{\text{twist}} = -2 \cdot \text{atan2}(q_{\text{rel},z}, q_{\text{rel},w})$, making roll invariant whether the phone is held **Upright**, **Angled (`45°`)**, or **Flat**.
+   - Classifies live grip posture (`Flat`, `Tilted`, `Upright`) so optional gravity horizon centering only pulls when the phone is actually held semi-upright and quasi-static.
+3. **Continuous Unwrapping (`unwrapContinuousAngle`):** Tracks full turns beyond $\pm 180^\circ$ smoothly up to `maxWheelRotationDeg / 2` (`±540°`) without snap-wrapping during tight yard reversing.
+4. **Hold-Regrip Clutch & 1-Tap Zero (`CENTER`):** Holding the Regrip Clutch freezes the steering axis output while you reposition both hands in real life, updating `qRef` on release with **zero truck wheel jump**. Tapping `CENTER` resets `qRef` immediately with cancellable coroutine feedback (`ZEROED` -> `CENTER`).
+5. **1-Euro Adaptive Filter + Speed Sensitivity:** [`OneEuroFilter.kt`](../android/app/src/main/java/com/ets2controller/sensor/OneEuroFilter.kt) damps highway micro-tremors while keeping snap turn-in responsive, scaled smoothly by `speedSensitivity` and `1.5°` deadband + non-linear curve.
+6. **Stationary Gyro Bias Calibration (`DTuning`):** Optional multi-sample zero-motion bias capture stored persistently in `SettingsRepository`.
 
 ---
 
-## 4. Native SCS Input + Telemetry Plugin (`ets2_phone_plugin.dll`)
+## 3. Situation-Aware Haptics (`CockpitHapticEngine`) & Static Synth Audio
 
-Compiled as a 64-bit native Windows DLL deployed to `<ETS2>\bin\win_x64\plugins\ets2_phone_plugin.dll`:
-- **Device Identity:** Registers SCS input device `ets2_phone_cockpit` (`"ETS2 Phone Cockpit Controller"`) with **6 float axes** (`steering`, `throttle`, `brake`, `clutch`, `look_x`, `look_y`) and **64 boolean button channels** (`horn`, `engine_toggle`, ..., `radio_play_pause` [bit 60], `radio_vol_up` [bit 61], `radio_vol_down` [bit 62], `radio_fav` [bit 63]).
-- **Networking:**
-  - Opens a non-blocking UDP socket bound to `0.0.0.0:5005` AND a framed non-blocking TCP socket bound to `0.0.0.0:5005` (`TCP_NODELAY`), serving both ADB loopback (`127.0.0.1`) and LAN TCP fallback seamlessly.
-  - Broadcasts `ETS2_COCKPIT_V3` every second over each active non-loopback adapter on UDP port `5006`.
-  - Enforces a **350 ms deadman failsafe** (`zeroAllControls()`) if phone packets stop arriving.
-- **Foreground-Gated UI Navigation (`0x4533`):** `handleUiCommand()` verifies `GetForegroundWindow()` belongs to `eurotrucks2.exe` before injecting `SendInput` keystrokes (`Tab`, `Up/Down/Left/Right`, `Enter`, `Esc`) or calibrated 16:9 normalized cursor clicks for the 3 **TRAILER DELIVERY** options (`Where do you need it?`, `Let's play it safe`, `Skip`, and `Confirm`).
-- **Live Radio Parsing (`live_streams.sii`):** Searches `Documents`, `OneDrive\Documents`, and `%OneDrive%` for `Euro Truck Simulator 2\live_streams.sii`, decodes `\xHH` escapes, and streams station rows (`0x4534`) to the app on connect or on `UI_CMD_RADIO_LIST_REQ`.
+### 3.1 3-Tier Hardware-Adaptive Haptics ([`CockpitHapticEngine.kt`](../android/app/src/main/java/com/ets2controller/haptics/CockpitHapticEngine.kt))
+- **OS & Motor Adaptation (3 Tiers):**
+  - **Tier 1 (API 31+ LRA Composition):** Uses `VibrationEffect.startComposition()` primitives (`PRIMITIVE_CLICK`, `PRIMITIVE_TICK`, `PRIMITIVE_THUD`, `PRIMITIVE_LOW_TICK`) when the vibrator reports primitive support.
+  - **Tier 2 (`hasAmplitudeControl()`):** Scales calibrated amplitude waveforms (`createWaveform(timings, amplitudes, -1)` / `createOneShot`) for variable-amplitude ERM/LRA motors.
+  - **Tier 3 (Fixed-Amplitude Pulse-Width Fallback):** On devices with `supportedPrimitives = []` and `!hasAmplitudeControl()` (e.g., Xiaomi `2406ERN9CI`), bypasses slow generic `createPredefined` ticks (`~150 ms`) and renders short pulse-width waveforms (`14–45 ms`) so controls stay crisp and distinct.
+- **Vibration Attribute Routing (`USAGE_MEDIA` & `USAGE_HARDWARE_FEEDBACK`):** Routes driving/FFB/EV cues to `VibrationAttributes.USAGE_MEDIA` and cockpit button/switch cues to `USAGE_HARDWARE_FEEDBACK` (`USAGE_TOUCH` only when `hapticFollowSystemTouch == true`), preventing HyperOS/Android `TOUCH = OFF` system settings from muting cockpit haptics (`ignored_for_settings`).
+- **Priority Scheduler, EV Cues & Cooldowns:** `HapticCue` defines discrete priority tiers (`0..3`) and per-cue cooldowns (`UI_TICK`, `SWITCH_CLICK`, `STEER_NOTCH`, `STEER_CENTER`, `PEDAL_*`, `TRACKPAD_*`, `BLINKER_RELAY`, `ROAD_SURFACE`, `SUSPENSION_THUD`, `COACH_JERK`, `GEAR_SHIFT`, `PARK_BRAKE_SNAP`, `TRAILER_LATCH`, `BUS_STOP_ARRIVAL`, `EV_MOTOR_READY`, `EV_REGEN_ENGAGE`, `EV_TORQUE_SURGE`, `EV_SMOOTH_STOP`, `LOW_BATTERY_WARN`, `OVERSPEED_WARN`, `LOW_AIR_WARN`, `REDLINE_PULSE`, `COLLISION_IMPACT`). In EV mode, diesel `REDLINE_PULSE` is suppressed and gear clicks soften for single-speed EV drivetrains (`<=2` forward gears).
+- **Acoustic Sensor Decoupling:** `isRecentlyVibrating(windowMs = 75L)` drives `steeringManager.isHapticVibrating` to freeze inertial drift-bleed updates during active vibration bursts so motor buzz never corrupts steering calibration.
 
----
-
-## 5. ETS2 Profile Auto-Binding (`controls.sii`) & Steam Cloud Support
-
-[`pc/scripts/auto_bind_ets2.ps1`](../pc/scripts/auto_bind_ets2.ps1) eliminates manual 70-channel binding inside ETS2:
-- **Multi-Location Discovery:** Scans `%USERPROFILE%\Documents`, `%USERPROFILE%\OneDrive\Documents`, localized `[Environment]::GetFolderPath('MyDocuments')`, AND **Steam Cloud profiles** under `<SteamPath>\userdata\*\227300\remote\`.
-- **Clean Slot Assignment:** Detects or claims the `device joy` / `joy2` slot for `sdk.ets2_phone_cockpit`, writes axis `c_jzthrottle`/`c_jzbrake` (`1.000000`) and zeroed steering deadzones, strips stale `joy.b*` tokens when `joy` is assigned, avoids binding collisions on `wipersback`/`motorbrake`, creates `.bak` backups, and writes **UTF-8 without BOM** so ETS2 parses `SiiNunit` cleanly.
-- **`-CheckOnly` Mode:** Used by `start.bat` to report accurate status across all profiles (returning `0` bound, `2` needs binding, or `3` no profile created yet).
+### 3.2 Pre-Allocated `AudioTrack` Synth & ExoPlayer Radio
+- **[`CockpitAudioSynthesizer.kt`](../android/app/src/main/java/com/ets2controller/audio/CockpitAudioSynthesizer.kt):** Lazily caches one pre-allocated `AudioTrack(MODE_STATIC)` instance per synthesized PCM buffer (`relayTick`, `relayTock`, `airBrakeHiss`, `shifterThunk`, `evReadyChime` `E5->A5`, `airHorn`) and replays via `stop()` → `reloadStaticData()` → `play()` with zero blocking `Thread.sleep` calls and proper `release()` on Activity destroy. When `isEv` is active, `playShifterThunk()` is skipped while `playEvReadyChime()` signals motor-ready ignition.
+- **[`RadioStreamPlayer.kt`](../android/app/src/main/java/com/ets2controller/audio/RadioStreamPlayer.kt):** Resolves `.pls` / `.m3u` / `.m3u8` playlists safely (with `HttpURLConnection.disconnect()` cleanup) into Jetpack Media3 ExoPlayer, honoring lifecycle release guards in `notifyUi()`.
 
 ---
 
-## 6. Binary Protocol Specification (`0x4532`, `0x4533`, `0x4534`)
+## 4. Transmission (`displayed_gear`), Coaches & Dual-Version (`1.57` / `1.62+`) Adaptation
 
-Defined identically in [`pc/src/protocol.h`](../pc/src/protocol.h) and [`UdpCockpitClient.kt`](../android/app/src/main/java/com/ets2controller/network/UdpCockpitClient.kt) (`#pragma pack(push, 1)` + `static_assert`).
+- **Coasting Fix (`displayed_gear`):** [`ets2_phone_plugin.cpp`](../pc/src/ets2_phone_plugin.cpp) reads `SCS_TELEMETRY_TRUCK_CHANNEL_displayed_gear` and `SCS_TELEMETRY_CONFIG_controls` (`"shifter.type"`) so automatic gearboxes display `D1..D12` / `C1..C2` / `R` continuously when coasting.
+- **ETS2 `v1.57.2.2s` vs `v1.58–v1.62+` Detection:**
+  - `scs_telemetry_init` inspects `v100->common.game_version`:
+    - `<= SCS_TELEMETRY_EUT2_GAME_VERSION_1_18` (`v1.57.2.2s`): sets `g_classicUi = true`, `g_coachSupported = false`. Skips registering `"bus.stages.count"`, `"bus.stages.current"`, `"passenger.satisfaction"`, and ignores `bus_job` config events so `game.log.txt` stays completely warning-free on `1.57.2.2s`. Adapts `UI_CMD_DELIVERY_OPT_1..3` / `CONFIRM` clicks to centered pre-1.58 prompt coordinates + `Enter` (`0x1C`) confirm fallback.
+    - `>= SCS_TELEMETRY_EUT2_GAME_VERSION_1_20` (`v1.61–v1.62+` Coaches): enables full Coach bus-stop/passenger channels, schedule parsing, coach drive button (`UI_CMD_COACH_DRIVE`), and modern `1.58+` UI delivery click coordinates.
+  - Propagates capability flags (`SCHEDULE_FLAG_CAPS_KNOWN`, `COACH_SUPPORTED`, `CLASSIC_UI`) inside `TripScheduleHeader::flags` so Android automatically forces `TRUCK` freight mode on `1.57.2.2s` and displays the `ETS2 <=1.57` badge in [DataScreens.kt](../android/app/src/main/java/com/ets2controller/ui/DataScreens.kt) and [RadioAndNavOverlays.kt](../android/app/src/main/java/com/ets2controller/ui/RadioAndNavOverlays.kt).
 
-### 6.1 PhoneControlPacket (`0x4532`, v3, `29 bytes`, Phone → PC @ 100 Hz)
+---
+
+## 5. Native SCS Input + Telemetry Plugin (`ets2_phone_plugin.dll`)
+
+- **90 Registered SCS Channels:** `6` float axes (`steering`, `throttle`, `brake`, `clutch`, `look_x`, `look_y`) + `84` boolean channels (`0..63` in `buttonMask`, `64..83` in `buttonMaskHi` — covering Coach doors `64`, park cam `65`, infotainment `66`, quick park `82`, route HUD `83`, etc.).
+- **Dual-Stack Networking (`networkWorker`):**
+  - Binds UDP `0.0.0.0:5005` AND TCP `0.0.0.0:5005` (`TCP_NODELAY`), with UDP beacon broadcasts (`ETS2_COCKPIT_V3`) on port `5006` every `1 s`.
+  - Uses a bounded non-blocking TCP write loop (`select` writable check on `WSAEWOULDBLOCK` / partial sends) so rapid 16-row `0x4534` radio bursts or `0x4536` schedule packets never fracture across the stream.
+  - Enforces a **350 ms deadman failsafe** (`zeroAllControls()`) if phone heartbeats cease.
+- **`-homedir` Profile & Radio Discovery:** `collectEts2UserDataRoots()` parses `GetCommandLineW()` for `-homedir <dir>` / `-homedir=<dir>` before falling back to `USERPROFILE\OneDrive\Documents`, `USERPROFILE\Documents`, and `OneDrive\Documents` when reading `live_streams.sii` and `config.cfg` (`uset g_mph`).
+
+---
+
+## 6. Multi-Install Discovery & `controls.sii` Auto-Binding (`-homedir` + Steam Cloud)
+
+- **[`pc/scripts/find_ets2.ps1`](../pc/scripts/find_ets2.ps1):** Supports `-All` and `-WithVersions` to locate every `eurotrucks2.exe` side-by-side (`1.57.2.2s` + `1.62+`) across multi-line `pc\ets2_path.txt`, Steam registry + `libraryfolders.vdf`, Uninstall registry, and `Euro Truck Simulator 2*` / `ETS2*` folders on all fixed drives.
+- **[`start.bat`](../start.bat):** Syncs `ets2_phone_plugin.dll` to **every** detected ETS2 `plugins\` folder automatically, adds firewall rules for **every** `eurotrucks2.exe` in `[F]`, appends new installs in `[P]`, and presents an install selector when launching with `2+` ETS2 versions installed.
+- **[`pc/scripts/auto_bind_ets2.ps1`](../pc/scripts/auto_bind_ets2.ps1):** Discovers `controls.sii` across `Documents`, `OneDrive`, **Steam Cloud** (`userdata\*\227300\remote`), AND Windows `.lnk` shortcuts containing `-homedir`. Assigns `ets2_phone_cockpit` to `joy`/`joy2`, writes clean `1.0` axis constants, binds `84` channels including radio (`60..63`) & coach (`64..83`), and verifies `joy\d*\.steering` in `-CheckOnly`.
+
+---
+
+## 7. Binary Protocol Specification (`0x4532` v4, `0x4533`, `0x4534`, `0x4535`, `0x4536`)
+
+Defined identically in [`pc/src/protocol.h`](../pc/src/protocol.h) and [`UdpCockpitClient.kt`](../android/app/src/main/java/com/ets2controller/network/UdpCockpitClient.kt) (`#pragma pack(push, 1)` + `static_assert`). Android decodes TCP frames directly in-place (`offset` parameter, zero `copyOfRange` allocation).
+
+### 7.1 `PhoneControlPacket` (`0x4532`, v4, `37 bytes`, Phone → PC @ 100 Hz)
 | Offset | Field | Type | Description |
 |:---|:---|:---|:---|
 | `0..1` | `magic` | `uint16_t` | `0x4532` (`"E2"`) |
-| `2` | `version` | `uint8_t` | `3` |
+| `2` | `version` | `uint8_t` | `4` (plugin also accepts `29 B` v3) |
 | `3` | `flags` | `uint8_t` | `bit 0`: Coach Smooth Mode, `bit 1`: Look Autocenter, `bit 2`: Ping |
 | `4..5` | `sequenceId` | `uint16_t` | Rolling sequence counter |
 | `6..7` | `clientTimestampMs` | `uint16_t` | Echoed by PC for RTT ping |
-| `8..15` | `buttonMask` | `uint64_t` | Bits `0..63` representing 64 simultaneous buttons |
-| `16..17` | `steering` | `int16_t` | `-32767 .. +32767` |
-| `18..19` | `throttle` | `uint16_t` | `0 .. 65535` |
-| `20..21` | `brake` | `uint16_t` | `0 .. 65535` |
-| `22..23` | `clutch` | `uint16_t` | `0 .. 65535` |
-| `24..25` | `lookX` | `int16_t` | `-32767 .. +32767` |
-| `26..27` | `lookY` | `int16_t` | `-32767 .. +32767` |
-| `28` | `checksum` | `uint8_t` | XOR of bytes `0..27` |
+| `8..15` | `buttonMask` | `uint64_t` | Digital buttons `0..63` |
+| `16..23` | `buttonMaskHi` | `uint64_t` | Digital buttons `64..127` (`64..83` active) |
+| `24..25` | `steering` | `int16_t` | `-32767 .. +32767` |
+| `26..27` | `throttle` | `uint16_t` | `0 .. 65535` |
+| `28..29` | `brake` | `uint16_t` | `0 .. 65535` |
+| `30..31` | `clutch` | `uint16_t` | `0 .. 65535` |
+| `32..33` | `lookX` | `int16_t` | `-32767 .. +32767` |
+| `34..35` | `lookY` | `int16_t` | `-32767 .. +32767` |
+| `36` | `checksum` | `uint8_t` | XOR of bytes `0..35` |
 
-### 6.2 TruckTelemetryPacket (`0x4532`, v3, `47 bytes`, PC → Phone @ 40 Hz)
+### 7.2 `TruckTelemetryPacket` (`0x4532`, v4, `76 bytes`, PC → Phone @ 40 Hz)
 | Offset | Field | Type | Description |
 |:---|:---|:---|:---|
 | `0..1` | `magic` | `uint16_t` | `0x4532` |
-| `2` | `version` | `uint8_t` | `3` |
-| `3` | `safetyFlags` | `uint8_t` | Trailer connected, blind spots, collision, LKA, auto-shifter (`bit 5`), park lights |
-| `4..7` | `speedKmh` | `float` | Road speed (km/h) |
-| `8..11` | `engineRpm` | `float` | Engine RPM |
-| `12..15` | `maxRpm` | `float` | Engine redline RPM |
-| `16..19` | `airPressureBar` | `float` | Brake air pressure (bar) |
-| `20` | `gear` | `int8_t` | Displayed gear (`<0` reverse, `0` neutral, `>0` forward) |
-| `21` | `forwardGears` | `uint8_t` | Total forward gears |
-| `22..28` | Percentages & levels | `uint8_t[7]` | `fuelPercent`, `adbluePercent`, `speedLimitKmh`, `cruiseSpeedKmh`, `truckDamagePct`, `retarderLevel`, `accDistanceLevel` |
-| `29..30` | `lateralG100`, `longitudinalG100` | `int8_t[2]` | G-forces $\times 100$ |
-| `31..32` | `rumbleLarge`, `rumbleSmall` | `uint8_t[2]` | Suspension bump & road-surface haptics (`0..255`) |
-| `33..34` | `dashboardFlags` | `uint16_t` | Blinkers, hazard, park brake, engine, low air, cruise, retarder, eng brake, low/high beam, beacon, wipers, diff lock, lift axles |
-| `35..36` | `routeDistanceKm` | `uint16_t` | Advisor distance remaining (km) |
-| `37..38` | `routeTimeMin` | `uint16_t` | Advisor ETA (min) |
-| `39..40` | `echoTimestampMs` | `uint16_t` | Echoed uplink timestamp |
-| `41..42` | `oilTempC` | `int16_t` | Oil temperature (°C) |
-| `43..44` | `waterTempC` | `int16_t` | Coolant temperature (°C) |
-| `45` | `batteryVolts10` | `uint8_t` | Battery voltage $\times 10$ |
-| `46` | `checksum` | `uint8_t` | XOR of bytes `0..45` |
+| `2` | `version` | `uint8_t` | `4` (`70 B`, `66 B` v4 & `47 B` v3 also accepted) |
+| `3` | `safetyFlags` | `uint8_t` | Trailer (`b0`), blind spots (`b1..2`), collision (`b3`), LKA (`b4`), auto-shifter (`b5`), park lights (`b6`), ETS2 `g_mph` (`b7`) |
+| `4..19` | Primary Floats | `float[4]` | `speedKmh`, `engineRpm`, `maxRpm`, `airPressureBar` |
+| `20..28` | Gears & Levels | `int8/uint8` | `gear`, `forwardGears`, `fuelPercent`, `adbluePercent` (`255`=none/EV), `speedLimitKmh`, `cruiseSpeedKmh`, `truckDamagePct`, `retarderLevel`, `accDistanceLevel` |
+| `29..32` | G-Force & Rumble | `int8[2], uint8[2]` | `lateralG100`, `longitudinalG100`, `rumbleLarge` (`collisionShockPeak`/`susp`/`g`), `rumbleSmall` (`surface`/EV inverter load/`rpm`) |
+| `33..45` | Dash, Nav & Temps | Mixed | `dashboardFlags` (`uint16`), `routeDistanceKm`, `routeTimeMin`, `echoTimestampMs`, `oilTempC`, `waterTempC`, `batteryVolts10` |
+| `46..57` | World Placement | `float[3]` | `worldX`, `worldZ`, `headingDeg` (`[0..360)`) |
+| `58..64` | Clock & Coach | `uint32, uint8[3]` | `gameTimeMin`, `passengerSatisfactionPct` (`255`=off), `busStageCurrent`, `busStageCount` |
+| `65..68` | Exact 0.1 Units | `uint16[2]` | `cruiseSpeed10` (`km/h * 10`), `speedLimit10` (`km/h * 10`) |
+| `69` | `evFlags` | `uint8_t` | `EV_FLAG_POWERTRAIN_BEV` (`b0`), `EV_FLAG_POWERTRAIN_CONF` (`b1`), `EV_FLAG_REGEN_ACTIVE` (`b2`), `EV_FLAG_NO_ADBLUE` (`b3`), `EV_FLAG_MOTOR_READY` (`b4`), `EV_FLAG_FUEL_LOW_SCS` (`b5`) |
+| `70..71` | `motorPowerKw` | `int16_t` | Signed motor power (`-320..+540 kW`; negative = regen) |
+| `72..73` | `rangeKm` | `uint16_t` | SCS `truck.fuel.range` clamped `0..65535 km` |
+| `74` | `reservedEv` | `uint8_t` | Reserved (`0`) |
+| `75` | `checksum` | `uint8_t` | XOR of bytes `0..74` |
 
-### 6.3 UI & Radio Packets (`0x4533` & `0x4534`)
-- **`UiCommandPacket` (`0x4533`, 5 bytes):** `[magic:2][cmd:1][arg:1][xor:1]`.
-- **`RadioRowHeader` (`0x4534`, 11 bytes + payload + 1-byte XOR):** `[magic:2][index:2][totalCount:2][flags:1][bitrate:2][payloadLen:2]` + UTF-8 `"name\tgenre\tcountry\turl"`.
+### 7.3 Auxiliary Framed Packets (`0x4533`–`0x4536`)
+- **`UiCommandPacket` (`0x4533`, 5 B):** `[magic:2][cmd:1][arg:1][xor:1]`.
+- **`RadioRowHeader` (`0x4534`, 11 B + payload + XOR):** `[magic:2][index:2][totalCount:2][flags:1][bitrate:2][payloadLen:2]` + `"name\tgenre\tcountry\turl"`.
+- **`MouseCommandPacket` (`0x4535`, 6 B):** `[magic:2][dx:1][dy:1][actions:1][xor:1]` (`Left/Right click`, `Wheel Up/Down`).
+- **`TripScheduleHeader` (`0x4536`, 11 B + payload + XOR):** `[magic:2][mode:1][stopCount:1][currentStop:1][flags:2][totalPassengers:2][payloadLen:2]` where `flags` encodes `SCHEDULE_FLAG_CAPS_KNOWN` (`b0`), `COACH_SUPPORTED` (`b1`), `CLASSIC_UI` (`b2`), and `SCHEDULE_FLAG_EV_POWERTRAIN` (`b3`).
 
 ---
 
-## 7. Android Cockpit, Editable Quick Dock, Orientation Lock & Radio
+## 8. Android Cockpit, `TRUCK | COACH`, `AUTO | DIESEL | ELECTRIC` & Overlays
 
-- **Orientation Lock ([`MainActivity.kt`](../android/app/src/main/java/com/ets2controller/MainActivity.kt), [`DTuning.kt`](../android/app/src/main/java/com/ets2controller/ui/DTuning.kt)):** Prevents unwanted 180° flips during heavy steering turns via **Tuning → Cockpit → SCREEN ORIENTATION** (`Lock L` default, `Lock R`, or `Auto`).
-- **Editable Quick Dock & Pin-to-Dock ([`QuickDock.kt`](../android/app/src/main/java/com/ets2controller/ui/QuickDock.kt), [`DPanels.kt`](../android/app/src/main/java/com/ets2controller/ui/DPanels.kt), [`SettingsRepository.kt`](../android/app/src/main/java/com/ets2controller/config/SettingsRepository.kt)):**
-  - Persistent 8-slot `quickDockBits` customized either inline via **Quick Dock → Edit** (`◀` / `▶` reorder + 2-column action picker + `Reset`) or via **More → Pin to Dock** (`#1–#8` slot badges + bottom bar).
-  - Live telemetry highlights for active controls (`isControlActive`).
-- **Cab Radio & Delivery Picker ([`RadioAndNavOverlays.kt`](../android/app/src/main/java/com/ets2controller/ui/RadioAndNavOverlays.kt), [`RadioStreamPlayer.kt`](../android/app/src/main/java/com/ets2controller/audio/RadioStreamPlayer.kt)):** Searchable ETS2 station browser supporting both in-game `ETS2 RADIO` volume/play/fav controls (without pausing ETS2) and direct `PHONE STREAM` HTTP playback.
-- **Animations & Resilience:** `AnimatedVisibility` + `Animatable` drag-to-close on Quick Dock, `AnimatedContent` tab transitions, and `LocalReduceMotion` support.
+- **4-Signal EV Detector & Orthogonal Powertrains:** [`ets2_phone_plugin.cpp`](../pc/src/ets2_phone_plugin.cpp) combines truck config tokens (`e-tech`, `etech`, `electric`, `bev`, `eactros`, `etgx`, `lion's coach e`, `ecitaro`, etc.), `adblue.capacity == 0`, and zero-oil-pressure active motor at `0 RPM` standstill. On Android, `resolveIsElectricVehicle()` combines `PowertrainMode` (`AUTO | DIESEL | ELECTRIC`) with live telemetry/schedule EV flags so both **Electric Trucks** and **Electric Buses/Coaches** get `PWR / REGEN` (`DEvPowerBar`), `HV BATT %`, estimated `RANGE`, `One-Pedal` / `Regen +/-` labels (`controlDisplayLabel`), and friction brake-heat attenuation during regen.
+- **Orientation Lock ([`MainActivity.kt`](../android/app/src/main/java/com/ets2controller/MainActivity.kt), [`DTuning.kt`](../android/app/src/main/java/com/ets2controller/ui/DTuning.kt)):** Prevents unintended landscape flips (`Lock L`, `Lock R`, `Sensor`).
+- **`AUTO | KM/H | MPH` Speed Units ([`SpeedUnitHelper.kt`](../android/app/src/main/java/com/ets2controller/ui/SpeedUnitHelper.kt)):** Automatically resolves UK/imperial areas + exact `0.1 km/h` limits cleanly (`30`/`40`/`50`/`60`/`70` MPH signs), or lets the driver cycle units with a tap on the speed readout or Data header.
+- **Strictly Separated `TRUCK` & `COACH` Overlays ([`RadioAndNavOverlays.kt`](../android/app/src/main/java/com/ets2controller/ui/RadioAndNavOverlays.kt), [`DataScreens.kt`](../android/app/src/main/java/com/ets2controller/ui/DataScreens.kt)):** Switches seamlessly between Truck Freight (Trailer Delivery Picker + Couple + Quick Park + Axles) and Coach Operations (Bus Stop Drive + Doors + Infotainment + Multi-Stop Timetable), plus live world trail map, synthetic brake thermal model (`250 ms` fixed step via `LaunchedEffect(Unit)`), and Editable 8-slot Quick Dock (`quickDockBits` / `coachQuickDockBits`).
 
 ---
 
-## 8. Turnkey Distribution: GitHub Actions Releases, Wi-Fi APK & Firewall
+## 9. Turnkey Distribution, CI/CD & Manual Build/Test Commands
 
-- **CI/CD Workflow ([`.github/workflows/release.yml`](../.github/workflows/release.yml)):** On pushes to `main` or `v*` tags, builds `ets2_phone_plugin.dll` (MSVC `/MT` static CRT + `dumpbin /exports` check), runs `.\gradlew testDebugUnitTest assembleDebug`, and publishes `ets2_phone_plugin.dll`, `ets2-phone-controller.apk`, and `ETS2-Phone-Controller-Portable.zip` under GitHub Releases (`latest`).
-- **Installer Launcher ([`start.bat`](../start.bat)):**
-  - Uses [`find_ets2.ps1`](../pc/scripts/find_ets2.ps1) (override `pc/ets2_path.txt`, Steam VDF, Uninstall registry, all fixed drives) + option `[P]` for custom folders.
-  - Auto-downloads `ets2_phone_plugin.dll` from GitHub Releases when no local C++ compiler is present.
-  - Option `[B]` installs via ADB or starts [`serve_apk_wifi.ps1`](../pc/scripts/serve_apk_wifi.ps1) on port `8099` so phones download the APK directly in Chrome without USB debugging or Android Studio.
-  - Option `[F]` creates `-Profile Any` firewall rules for UDP `5005/5006`, TCP `5005/8099`, and `eurotrucks2.exe` so **Public** Wi-Fi / Hotspots / USB RNDIS never block traffic.
-
----
-
-## 9. Manual Build & Verification Commands
-
-- **PC Plugin (MinGW `g++` static build):**
+- **GitHub Actions ([`.github/workflows/release.yml`](../.github/workflows/release.yml)):** Compiles `ets2_phone_plugin.dll` (MSVC `/MT` static CRT + `dumpbin /exports` check), runs `testDebugUnitTest assembleDebug`, and publishes `ets2_phone_plugin.dll`, `ets2-phone-controller.apk`, and `ETS2-Phone-Controller-Portable.zip`.
+- **Manual PC Plugin Build (MinGW `g++` static):**
   ```powershell
-  g++ -O2 -Wall -Wextra -shared -static -static-libgcc -static-libstdc++ -std=c++20 -DNDEBUG `
+  g++ -O2 -Wall -Wextra -DNDEBUG -std=c++20 -shared -static -static-libgcc -static-libstdc++ `
       -I"pc/src" -I"pc/include/scssdk" "pc/src/ets2_phone_plugin.cpp" `
       -o "pc/build/ets2_phone_plugin.dll" -lws2_32 -liphlpapi -luser32
   ```
-- **PC Plugin (CMake + MSVC `/MT`):**
-  ```powershell
-  cmake -S pc -B pc/build-cmake -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-  cmake --build pc/build-cmake --config Release
-  ```
-- **Android Unit Tests & APK Build:**
+- **Manual Android Build & Test Suite:**
   ```powershell
   cd android
-  .\gradlew.bat testDebugUnitTest assembleDebug
-  ```
-- **Android On-Device Instrumentation Tests:**
-  ```powershell
-  cd android
-  .\gradlew.bat connectedDebugAndroidTest
+  .\gradlew.bat testDebugUnitTest connectedDebugAndroidTest installDebug --no-daemon
   ```
 
 ---
@@ -221,8 +225,8 @@ Defined identically in [`pc/src/protocol.h`](../pc/src/protocol.h) and [`UdpCock
 
 | Symptom | Cause | Fix |
 |:---|:---|:---|
-| **`Missing device sdk.ets2_phone_cockpit` in ETS2** | DLL missing or ETS2 hadn't consented to SDK yet | Copy `ets2_phone_plugin.dll` into `<ETS2>\bin\win_x64\plugins\`, launch ETS2, click **OK** on *"Request to use advanced SDK features"*, exit ETS2, then run `[A]` in `start.bat`. Verify via `[L]`. |
-| **Plugin DLL missing (`No C++ compiler found`)** | GitHub clone without MSVC/`g++` | `start.bat` auto-downloads from GitHub Releases on launch or via `[C]`. |
-| **Cannot install APK (No Android Studio / No USB ADB)** | Missing SDK or USB debugging disabled | Press `[B]` in `start.bat` to open the Wi-Fi download page (`http://<PC-IP>:8099/`) in your phone browser. |
-| **Phone stuck on `NO PC`** | Public Wi-Fi firewall, VPN adapter, or AP isolation | Press `[F]` in `start.bat`, enter the non-VPN LAN IP manually (triggers automatic TCP `5005` fallback), or use **`USB 127.0.0.1`** / Phone Hotspot. |
-| **Steering stuck or drifts mid-turn** | Uncalibrated baseline or `Auto` sensor flip | Lock orientation (`Lock L`/`Lock R` in **Tuning → Cockpit**) and hold **CENTER** at your normal driving angle. |
+| **`Missing device sdk.ets2_phone_cockpit`** | DLL missing from active ETS2 `plugins\`, or SDK consent not clicked | Run `start.bat` (auto-syncs DLL to every detected ETS2 install), launch ETS2, click **OK** on *"Request to use advanced SDK features"*, exit ETS2, then run `[A]` in `start.bat`. |
+| **`COACH` disabled / `ETS2 <=1.57` shown** | Connected to ETS2 `v1.57.2.2s` (or older `<=1.60` build without SCS Coach channels) | Expected behavior: truck freight controls and `1.57` classic UI delivery prompts are active automatically. |
+| **Dual ETS2 install mixes profiles/radio** | Both `1.57` and `1.62+` sharing default `Documents\Euro Truck Simulator 2` | Add `-homedir "D:\ETS2_157_Home"` to your `1.57` Windows shortcut target; plugin + `auto_bind_ets2.ps1` read `-homedir` automatically. |
+| **Phone stuck on `NO PC`** | Public Wi-Fi firewall, VPN adapter, or AP isolation | Run `[F]` in `start.bat`, enter non-VPN LAN IP manually (uses TCP `5005` fallback), or use **`USB 127.0.0.1`** / Phone Hotspot. |
+| **Steering drifts after holding phone strangely** | Grip posture changed drastically mid-drive without zeroing | Hold **Clutch Regrip** while adjusting hands or tap **CENTER**; run **Stationary Bias Calibration** in **Tuning** if using virtual-gyro phones. |

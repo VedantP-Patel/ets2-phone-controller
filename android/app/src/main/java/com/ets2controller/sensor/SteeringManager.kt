@@ -1,8 +1,5 @@
 package com.ets2controller.sensor
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.setValue
 import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -11,12 +8,14 @@ import android.hardware.SensorManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.ets2controller.config.ControllerSettings
 import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.exp
 import kotlin.math.pow
-import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlin.math.sqrt
 
@@ -67,7 +66,6 @@ object SteeringMath {
     }
 }
 
-
 class SteeringManager(context: Context) : SensorEventListener {
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
 
@@ -75,32 +73,54 @@ class SteeringManager(context: Context) : SensorEventListener {
     private var sensorHandler: Handler? = null
 
     private val gyroSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-    private val hasHardwareGyro: Boolean =
-        gyroSensor != null && !gyroSensor.name.contains("Virtual", ignoreCase = true)
+    private val uncalibGyroSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED)
+    private val hasHardwareGyro: Boolean = gyroSensor != null &&
+        !gyroSensor.name.contains("Virtual", ignoreCase = true) &&
+        !gyroSensor.name.contains("Fake", ignoreCase = true) &&
+        !gyroSensor.name.contains("Simulated", ignoreCase = true)
 
     private val rotationSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
     private val gravitySensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
     private val accelSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val hasDedicatedGravity: Boolean = gravitySensor != null
 
-    private val rotMatrix = FloatArray(9)
+    @Volatile private var gameRotHealthy: Boolean = (rotationSensor != null && hasHardwareGyro)
+    private var gameRotSpikeCount: Int = 0
+    private var prevGameQuat: Quat? = null
+    private var latestGameQuat: Quat? = null
+    private var latestGameTimestampNs: Long = 0L
+
+    private val compFilter = QuatComplementaryFilter()
+    private var compFilterInitialized: Boolean = false
+    private val biasTracker = StationaryGyroBiasTracker()
+
     private val filteredGravity = FloatArray(3) { if (it == 0) 9.81f else 0f }
-    private var hasGravitySample = false
+    private val refGravity = FloatArray(3) { if (it == 0) 9.81f else 0f }
+    private var hasGravitySample: Boolean = false
+    private var lastAccelTimestampNs: Long = 0L
+    private var lastLinearAccelError: Float = 0f
 
-    private var baselineRollDeg = 0.0f
-    private var isCalibrated = false
+    private var qRef: Quat = Quat.IDENTITY
+    private var isCalibrated: Boolean = false
+    private val twistUnwrapper = MultiTurnTwistUnwrapper(maxInternalAbsDeg = 1080f)
+    private val accelUnwrapper = MultiTurnTwistUnwrapper(maxInternalAbsDeg = 1080f)
+    private var angleBaseOffsetDeg: Float = 0f
+    private var unclampedAngleDeg: Float = 0f
 
-    private var fusedAngleDeg = 0.0f
-    private var prevGravRollDeg = 0.0f
-    private var continuousGravDeg = 0.0f
-    private var hasPrevGravRoll = false
+    private var lastGyroTimestampNs: Long = 0L
+    private var latestGyroMagDegPerSec: Float = 0f
+    private var latestOmegaZDegPerSec: Float = 0f
+    private var seededVendorBias: Boolean = false
 
-    private var lastGyroTimestampNs = 0L
-    private var prevOmegaDegPerSec = 0.0f
-    private var gyroBiasDegPerSec = 0.0f
-    private var anchoredAngleDeg = 0.0f
-    private var lastLinearAccelError = 0.0f
+    // Manual stationary bias sampling state
+    private var samplingBias: Boolean = false
+    private var biasSampleEndNs: Long = 0L
+    private var biasSumX = 0.0
+    private var biasSumY = 0.0
+    private var biasSumZ = 0.0
+    private var biasSampleCount = 0
 
+    private var anchoredAngleDeg: Float = 0f
     private val filter = OneEuroFilter(120f, 1.3f, 0.06f, 2.5f)
 
     var normalizedSteering by mutableFloatStateOf(0.0f)
@@ -109,7 +129,36 @@ class SteeringManager(context: Context) : SensorEventListener {
     var rawAngleDeg by mutableFloatStateOf(0.0f)
         private set
 
-    val sensorModeLabel: String = if (hasHardwareGyro) "HW GYRO" else "ACCEL"
+    var physicalAngleDeg by mutableFloatStateOf(0.0f)
+        private set
+
+    var sensorTierLabel by mutableStateOf(
+        when {
+            hasHardwareGyro && rotationSensor != null -> "GAME ROT + GYRO"
+            hasHardwareGyro -> "GYRO + ACCEL QUAT"
+            else -> "ACCEL ONLY (NO GYRO)"
+        }
+    )
+        private set
+
+    var postureLabel by mutableStateOf("UPRIGHT")
+        private set
+
+    var isClutchEngaged by mutableStateOf(false)
+        private set
+
+    var estimatedBiasDegPerSec by mutableFloatStateOf(0f)
+        private set
+
+    var isBiasSampling by mutableStateOf(false)
+        private set
+
+    val sensorModeLabel: String
+        get() = when {
+            gameRotHealthy && hasHardwareGyro -> "ROT+GYRO"
+            hasHardwareGyro -> "GYRO+Q"
+            else -> "ACCEL"
+        }
 
     @Volatile var currentSpeedKmh: Float = 0.0f
     @Volatile var isLeftBlinkerActive: Boolean = false
@@ -119,11 +168,13 @@ class SteeringManager(context: Context) : SensorEventListener {
 
     var onAutoCancelBlinker: ((isLeft: Boolean) -> Unit)? = null
     var onMicroHapticFeedback: (() -> Unit)? = null
+    var onCenterCrossHaptic: (() -> Unit)? = null
+    var onBiasCalibrated: ((bx: Float, by: Float, bz: Float) -> Unit)? = null
 
     private var leftBlinkerArmed = false
     private var rightBlinkerArmed = false
     private var lastHapticNotch = 0
-    private var lastAccelTimestampNs = 0L
+    private var centerArmed = false
 
     var settings: ControllerSettings = ControllerSettings()
         set(value) {
@@ -132,6 +183,10 @@ class SteeringManager(context: Context) : SensorEventListener {
                 value.filterMinCutoff.coerceIn(0.4f, 2.5f),
                 value.filterBeta.coerceIn(0.02f, 0.25f)
             )
+            if (!seededVendorBias && (value.gyroBiasX != 0f || value.gyroBiasY != 0f || value.gyroBiasZ != 0f)) {
+                biasTracker.setBias(value.gyroBiasX, value.gyroBiasY, value.gyroBiasZ)
+                estimatedBiasDegPerSec = biasTracker.biasZDegPerSec
+            }
         }
 
     fun start() {
@@ -144,9 +199,11 @@ class SteeringManager(context: Context) : SensorEventListener {
         if (hasHardwareGyro) {
             rotationSensor?.let { registerSafe(it, handler) }
             gyroSensor?.let { registerSafe(it, handler) }
+            uncalibGyroSensor?.let { registerSafe(it, handler) }
         }
         gravitySensor?.let { registerSafe(it, handler) }
         accelSensor?.let { registerSafe(it, handler) }
+        updateTierLabel()
     }
 
     private fun registerSafe(sensor: Sensor, handler: Handler) {
@@ -165,151 +222,226 @@ class SteeringManager(context: Context) : SensorEventListener {
         filter.reset()
     }
 
-    fun calibrateCenter() {
-        if (hasGravitySample) {
-            baselineRollDeg = computeScreenRollFromGravity(filteredGravity[0], filteredGravity[1])
+    private fun updateTierLabel() {
+        sensorTierLabel = when {
+            gameRotHealthy && hasHardwareGyro -> "GAME ROT + GYRO"
+            hasHardwareGyro -> "GYRO + ACCEL QUAT"
+            else -> "ACCEL ONLY (NO GYRO)"
         }
-        prevOmegaDegPerSec = 0.0f
-        anchoredAngleDeg = 0.0f
-        fusedAngleDeg = 0.0f
-        continuousGravDeg = 0.0f
-        prevGravRollDeg = 0.0f
-        hasPrevGravRoll = false
-        rawAngleDeg = 0.0f
-        normalizedSteering = 0.0f
-        lastGyroTimestampNs = 0L
+    }
+
+    private fun activeQuaternion(): Quat? = when {
+        gameRotHealthy && latestGameQuat != null -> latestGameQuat
+        hasHardwareGyro && compFilterInitialized -> compFilter.orientation
+        else -> null
+    }
+
+    /**
+     * Instant zero recalibration (< 1 ms): locks current posture (flat, 45 deg lap, or upright) as 0.0 deg.
+     */
+    fun calibrateCenter() {
+        activeQuaternion()?.let { qRef = it }
+        if (hasGravitySample) {
+            refGravity[0] = filteredGravity[0]
+            refGravity[1] = filteredGravity[1]
+            refGravity[2] = filteredGravity[2]
+        }
+        angleBaseOffsetDeg = 0f
+        unclampedAngleDeg = 0f
+        anchoredAngleDeg = 0f
+        twistUnwrapper.reset(0f, 0f)
+        accelUnwrapper.reset(0f, 0f)
+        rawAngleDeg = 0f
+        physicalAngleDeg = 0f
+        normalizedSteering = 0f
         leftBlinkerArmed = false
         rightBlinkerArmed = false
         lastHapticNotch = 0
+        centerArmed = false
+        isClutchEngaged = false
         isCalibrated = true
         filter.reset()
     }
 
-    private fun computeScreenRollFromGravity(gx: Float, gy: Float): Float =
-        Math.toDegrees(atan2(gy.toDouble(), gx.toDouble())).toFloat()
+    /**
+     * Regrip Clutch: while engaged, freezes the steering output at the current angle so drivers can
+     * comfortably reposition hands on long highways or unwind after tight parking turns.
+     * Releasing re-anchors the new posture seamlessly with zero jump.
+     */
+    fun setRegripClutch(engaged: Boolean) {
+        if (engaged == isClutchEngaged) return
+        if (engaged) {
+            isClutchEngaged = true
+        } else {
+            activeQuaternion()?.let { qRef = it }
+            if (hasGravitySample) {
+                refGravity[0] = filteredGravity[0]
+                refGravity[1] = filteredGravity[1]
+                refGravity[2] = filteredGravity[2]
+            }
+            angleBaseOffsetDeg = unclampedAngleDeg
+            twistUnwrapper.reset(0f, 0f)
+            accelUnwrapper.reset(0f, 0f)
+            isClutchEngaged = false
+        }
+    }
 
-    private fun wrapAngle180(angle: Float): Float {
-        var a = (angle + 180.0f) % 360.0f
-        if (a < 0.0f) a += 360.0f
-        return a - 180.0f
+    /**
+     * Explicitly measures stationary gyro bias for 1.2 s (hold phone flat/still) and saves it.
+     */
+    fun startStationaryBiasCalibration() {
+        samplingBias = true
+        isBiasSampling = true
+        biasSampleEndNs = System.nanoTime() + 1_200_000_000L
+        biasSumX = 0.0
+        biasSumY = 0.0
+        biasSumZ = 0.0
+        biasSampleCount = 0
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
         if (event == null) return
 
         when (event.sensor.type) {
+            Sensor.TYPE_GYROSCOPE_UNCALIBRATED -> {
+                if (!seededVendorBias && event.values.size >= 6) {
+                    seededVendorBias = true
+                    biasTracker.setBias(event.values[3], event.values[4], event.values[5])
+                    estimatedBiasDegPerSec = biasTracker.biasZDegPerSec
+                }
+            }
+
             Sensor.TYPE_ACCELEROMETER -> {
-                val rawGx = event.values[0]
-                val rawGy = event.values[1]
-                val rawGz = event.values[2]
-                val totalMag = sqrt(rawGx * rawGx + rawGy * rawGy + rawGz * rawGz)
+                val ax = event.values[0]
+                val ay = event.values[1]
+                val az = event.values[2]
+                val totalMag = sqrt(ax * ax + ay * ay + az * az)
                 lastLinearAccelError = abs(totalMag - 9.81f)
 
-                if ((!hasHardwareGyro || rotationSensor == null) && !hasDedicatedGravity) {
-                    updateGravityHorizon(rawGx, rawGy, rawGz, isEkfFused = false, timestampNs = event.timestamp)
+                if ((!gameRotHealthy || !hasHardwareGyro) && !hasDedicatedGravity) {
+                    updateGravityVector(ax, ay, az, isCleanGravity = false, timestampNs = event.timestamp)
                 }
             }
 
             Sensor.TYPE_GRAVITY -> {
-                if (!hasHardwareGyro || rotationSensor == null) {
-                    updateGravityHorizon(event.values[0], event.values[1], event.values[2], isEkfFused = true, timestampNs = event.timestamp)
+                if (!gameRotHealthy || !hasHardwareGyro) {
+                    updateGravityVector(event.values[0], event.values[1], event.values[2], isCleanGravity = true, timestampNs = event.timestamp)
                 }
             }
 
             Sensor.TYPE_GAME_ROTATION_VECTOR -> {
-                SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
-                val gx = rotMatrix[6] * 9.81f
-                val gy = rotMatrix[7] * 9.81f
-                val gz = rotMatrix[8] * 9.81f
-                updateGravityHorizon(gx, gy, gz, isEkfFused = true, timestampNs = event.timestamp)
+                if (!hasHardwareGyro) return
+                val qCurr = Quat.fromRotationVector(event.values)
+                val nowNs = event.timestamp
+                val dt = if (latestGameTimestampNs > 0L) (nowNs - latestGameTimestampNs) * 1e-9f else 0.02f
+                latestGameTimestampNs = nowNs
+
+                val prev = prevGameQuat
+                if (prev != null && dt in 0.0001f..0.06f) {
+                    val jumpDeg = QuaternionSteeringMath.angularDistanceDeg(prev, qCurr)
+                    if (jumpDeg > 35.0f && latestGyroMagDegPerSec < 80.0f) {
+                        gameRotSpikeCount++
+                        if (gameRotSpikeCount >= 5 && gameRotHealthy) {
+                            gameRotHealthy = false
+                            updateTierLabel()
+                        }
+                        return
+                    }
+                }
+                gameRotSpikeCount = 0
+                prevGameQuat = qCurr
+                latestGameQuat = qCurr
+
+                val (ux, uy, uz) = qCurr.worldUpInDevice()
+                filteredGravity[0] = ux * 9.81f
+                filteredGravity[1] = uy * 9.81f
+                filteredGravity[2] = uz * 9.81f
+                hasGravitySample = true
+                postureLabel = QuaternionSteeringMath.classifyPosture(ux, uy, uz)
+
+                if (!isCalibrated) {
+                    qRef = qCurr
+                    calibrateCenter()
+                    return
+                }
+
+                if (gameRotHealthy) {
+                    if (isClutchEngaged) return
+                    val wrappedTwist = QuaternionSteeringMath.relativeClockwiseTwistDeg(qRef, qCurr)
+                    unclampedAngleDeg = angleBaseOffsetDeg + twistUnwrapper.update(wrappedTwist)
+                    processFinalSteeringAngle(unclampedAngleDeg, nowNs)
+                }
             }
 
             Sensor.TYPE_GYROSCOPE -> {
-                if (!isCalibrated && hasGravitySample) calibrateCenter()
-
+                if (!hasHardwareGyro) return
                 val nowNs = event.timestamp
                 val dt = if (lastGyroTimestampNs > 0L) {
                     ((nowNs - lastGyroTimestampNs) * 1e-9f).coerceIn(0.0005f, 0.05f)
                 } else 0.008f
                 lastGyroTimestampNs = nowNs
 
-                val gx = filteredGravity[0]
-                val gy = filteredGravity[1]
-                val gz = filteredGravity[2]
-                val gravMag = sqrt(gx * gx + gy * gy + gz * gz).coerceAtLeast(1.0f)
-                val screenPlaneMag = sqrt(gx * gx + gy * gy)
-
                 val wx = event.values[0]
                 val wy = event.values[1]
                 val wz = event.values[2]
-                val gravAxisRateRad = -(wx * gx + wy * gy + wz * gz) / gravMag
-                val screenRateRad = -wz
-                val screenWeight = (screenPlaneMag / gravMag).coerceIn(0.35f, 1.0f)
-                val trueOmegaDeg = Math.toDegrees(
-                    (screenWeight * screenRateRad + (1.0f - screenWeight) * gravAxisRateRad).toDouble()
-                ).toFloat()
+                latestGyroMagDegPerSec = Math.toDegrees(sqrt((wx * wx + wy * wy + wz * wz).toDouble())).toFloat()
 
-                val tiltRateDeg = Math.toDegrees(sqrt((wx * wx + wy * wy).toDouble())).toFloat()
-
-                if (abs(trueOmegaDeg - gyroBiasDegPerSec) < 1.5f && tiltRateDeg < 3.5f && lastLinearAccelError < 0.7f) {
-                    gyroBiasDegPerSec += (trueOmegaDeg - gyroBiasDegPerSec) * (0.8f * dt).coerceIn(0.0f, 0.03f)
+                if (samplingBias) {
+                    biasSumX += wx
+                    biasSumY += wy
+                    biasSumZ += wz
+                    biasSampleCount++
+                    if (System.nanoTime() >= biasSampleEndNs && biasSampleCount > 0) {
+                        val bx = (biasSumX / biasSampleCount).toFloat()
+                        val by = (biasSumY / biasSampleCount).toFloat()
+                        val bz = (biasSumZ / biasSampleCount).toFloat()
+                        biasTracker.setBias(bx, by, bz)
+                        estimatedBiasDegPerSec = biasTracker.biasZDegPerSec
+                        samplingBias = false
+                        isBiasSampling = false
+                        onBiasCalibrated?.invoke(bx, by, bz)
+                    }
+                } else if (biasTracker.update(wx, wy, wz, lastLinearAccelError, dt)) {
+                    estimatedBiasDegPerSec = biasTracker.biasZDegPerSec
                 }
 
-                var omegaClean = trueOmegaDeg - gyroBiasDegPerSec
-                if (abs(omegaClean) < 0.18f) omegaClean = 0.0f
+                val cx = wx - biasTracker.biasX
+                val cy = wy - biasTracker.biasY
+                val cz = wz - biasTracker.biasZ
+                latestOmegaZDegPerSec = Math.toDegrees((-cz).toDouble()).toFloat()
 
-                val midpointOmega = 0.5f * (prevOmegaDegPerSec + omegaClean)
-                prevOmegaDegPerSec = omegaClean
-                fusedAngleDeg += midpointOmega * dt
-
-                if (hasPrevGravRoll && screenPlaneMag > 2.5f) {
-                    val turnOffset = ((fusedAngleDeg - continuousGravDeg) / 360.0f).roundToInt() * 360.0f
-                    val alignedGravDeg = continuousGravDeg + turnOffset
-                    val gravError = alignedGravDeg - fusedAngleDeg
-
-                    val isShiftingGrip = (tiltRateDeg > 10.0f && tiltRateDeg > abs(omegaClean) * 0.6f) || lastLinearAccelError > 1.1f
-
-                    if (isShiftingGrip) {
-                        baselineRollDeg = wrapAngle180(baselineRollDeg + gravError * (4.0f * dt).coerceIn(0.0f, 0.25f))
-                        continuousGravDeg = fusedAngleDeg
-                    } else {
-                        val isHandsSteady = abs(omegaClean) < 2.0f && tiltRateDeg < 4.5f && lastLinearAccelError < 0.6f
-                        if (isHandsSteady && abs(fusedAngleDeg) < 9.0f) {
-                            baselineRollDeg = wrapAngle180(baselineRollDeg + gravError * (1.2f * dt).coerceIn(0.0f, 0.05f))
-                            val bleedRate = 0.45f * settings.autoZeroRecenterSensitivity
-                            val snapBoost = if (settings.centerSnapAssistance && abs(fusedAngleDeg) < 3.0f) 2.2f else 1.0f
-                            fusedAngleDeg *= (1.0f - (bleedRate * snapBoost * dt).coerceIn(0.0f, 0.05f))
-                            continuousGravDeg = fusedAngleDeg
-                        } else if (settings.gravityAnchorEnabled) {
-                            val tiltGate = (1.0f - (tiltRateDeg / 30.0f)).coerceIn(0.0f, 1.0f)
-                            val whipGate = (1.0f - (lastLinearAccelError / 1.2f)).coerceIn(0.0f, 1.0f)
-                            val kp = if (abs(fusedAngleDeg) < 120.0f) 1.8f else 0.8f
-                            fusedAngleDeg += (kp * gravError * tiltGate * whipGate * dt).coerceIn(-1.5f, 1.5f)
-                            continuousGravDeg = alignedGravDeg
+                if (!compFilterInitialized && hasGravitySample) {
+                    compFilter.initFromGravity(filteredGravity[0], filteredGravity[1], filteredGravity[2])
+                    compFilterInitialized = true
+                    if (!gameRotHealthy && !isCalibrated) calibrateCenter()
+                }
+                if (compFilterInitialized) {
+                    compFilter.integrateGyro(cx, cy, cz, dt)
+                    if (!gameRotHealthy) {
+                        if (!isCalibrated) {
+                            qRef = compFilter.orientation
+                            calibrateCenter()
+                            return
                         }
+                        val (ux, uy, uz) = compFilter.orientation.worldUpInDevice()
+                        postureLabel = QuaternionSteeringMath.classifyPosture(ux, uy, uz)
+                        if (isClutchEngaged) return
+                        val wrappedTwist = QuaternionSteeringMath.relativeClockwiseTwistDeg(qRef, compFilter.orientation)
+                        unclampedAngleDeg = angleBaseOffsetDeg + twistUnwrapper.update(wrappedTwist)
+                        processFinalSteeringAngle(unclampedAngleDeg, nowNs)
                     }
                 }
-
-                if (settings.casterSpringStrength > 0.01f && abs(currentSpeedKmh) > 10.0f && abs(omegaClean) < 4.0f) {
-                    val speedFactor = (abs(currentSpeedKmh) / 80.0f).coerceIn(0.0f, 1.0f)
-                    val maxStep = settings.casterSpringStrength * speedFactor * 38.0f * dt
-                    fusedAngleDeg = if (abs(fusedAngleDeg) <= maxStep) 0.0f else fusedAngleDeg - sign(fusedAngleDeg) * maxStep
-                    continuousGravDeg = fusedAngleDeg
-                }
-
-                processFinalSteeringAngle(fusedAngleDeg, nowNs)
             }
         }
     }
 
-    private fun updateGravityHorizon(gxIn: Float, gyIn: Float, gzIn: Float, isEkfFused: Boolean, timestampNs: Long) {
+    private fun updateGravityVector(gxIn: Float, gyIn: Float, gzIn: Float, isCleanGravity: Boolean, timestampNs: Long) {
         if (!hasGravitySample) {
             filteredGravity[0] = gxIn
             filteredGravity[1] = gyIn
             filteredGravity[2] = gzIn
             hasGravitySample = true
-            if (!isCalibrated) calibrateCenter()
-        } else if (isEkfFused) {
+        } else if (isCleanGravity) {
             filteredGravity[0] = gxIn
             filteredGravity[1] = gyIn
             filteredGravity[2] = gzIn
@@ -328,25 +460,29 @@ class SteeringManager(context: Context) : SensorEventListener {
 
         val gx = filteredGravity[0]
         val gy = filteredGravity[1]
-        if (sqrt(gx * gx + gy * gy) > 2.0f) {
-            val currentRoll = computeScreenRollFromGravity(gx, gy)
-            val relRoll = wrapAngle180(currentRoll - baselineRollDeg)
-            if (!hasPrevGravRoll) {
-                prevGravRollDeg = relRoll
-                continuousGravDeg = relRoll
-                hasPrevGravRoll = true
-            } else {
-                continuousGravDeg += wrapAngle180(relRoll - prevGravRollDeg)
-                prevGravRollDeg = relRoll
-            }
+        val gz = filteredGravity[2]
+        postureLabel = QuaternionSteeringMath.classifyPosture(gx, gy, gz)
+
+        if (hasHardwareGyro && compFilterInitialized && !isHapticVibrating && lastLinearAccelError < 1.0f) {
+            val gain = if (gameRotHealthy) 0.008f else 0.022f
+            compFilter.applyGravityCorrection(gx, gy, gz, gain)
         }
 
         if (!hasHardwareGyro) {
-            processFinalSteeringAngle(continuousGravDeg, timestampNs)
+            if (!isCalibrated) {
+                calibrateCenter()
+                return
+            }
+            if (isClutchEngaged) return
+            val relDeg = QuaternionSteeringMath.computeGravityOnlyAngleDeg(refGravity[0], refGravity[1], gx, gy)
+            if (relDeg != null) {
+                unclampedAngleDeg = angleBaseOffsetDeg + accelUnwrapper.update(relDeg)
+                processFinalSteeringAngle(unclampedAngleDeg, timestampNs)
+            }
         }
     }
 
-    private fun processFinalSteeringAngle(unfilteredAngleDeg: Float, timestampNs: Long) {
+    private fun processFinalSteeringAngle(unclampedInputDeg: Float, timestampNs: Long) {
         val baseHalfLockDeg = if (settings.wheelMode1to1) {
             (settings.wheelDegreesRange / 2.0f).coerceAtLeast(30.0f)
         } else {
@@ -356,12 +492,11 @@ class SteeringManager(context: Context) : SensorEventListener {
         val cityBlend = ((50.0f - abs(currentSpeedKmh)) / 25.0f).coerceIn(0.0f, 1.0f)
         val halfLockDeg = baseHalfLockDeg * (1.0f - 0.22f * cityBlend)
 
-        val maxTurnLimit = halfLockDeg + 10.0f
-        fusedAngleDeg = fusedAngleDeg.coerceIn(-maxTurnLimit, maxTurnLimit)
-        continuousGravDeg = continuousGravDeg.coerceIn(-maxTurnLimit, maxTurnLimit)
+        physicalAngleDeg = if (settings.invertSteering) -unclampedInputDeg else unclampedInputDeg
 
-        val clampedTarget = unfilteredAngleDeg.coerceIn(-halfLockDeg, halfLockDeg)
-        val stictionDeg = if (isHapticVibrating) 0.55f else if (abs(prevOmegaDegPerSec) < 2.0f) 0.22f else 0.0f
+        // Clamp ONLY the output mapped to the simulator wheel, NEVER the internal tracked angle!
+        val clampedTarget = unclampedInputDeg.coerceIn(-halfLockDeg, halfLockDeg)
+        val stictionDeg = if (isHapticVibrating) 0.45f else if (abs(latestOmegaZDegPerSec) < 1.8f) 0.15f else 0.0f
         val diff = clampedTarget - anchoredAngleDeg
         if (abs(diff) > stictionDeg) {
             anchoredAngleDeg = clampedTarget - sign(diff) * stictionDeg
@@ -386,6 +521,12 @@ class SteeringManager(context: Context) : SensorEventListener {
             if (currentNotch != lastHapticNotch) {
                 lastHapticNotch = currentNotch
                 if (currentNotch > 0) onMicroHapticFeedback?.invoke()
+            }
+            if (absAngle > 4.5f) {
+                centerArmed = true
+            } else if (centerArmed && absAngle < 1.5f) {
+                centerArmed = false
+                onCenterCrossHaptic?.invoke()
             }
         }
 

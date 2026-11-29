@@ -28,13 +28,17 @@ fun DashboardGauges(
     modifier: Modifier = Modifier
 ) {
     val displaySpeed = if (useMph) (telemetry.speedKmh * 0.621371f).roundToInt() else telemetry.speedKmh.roundToInt()
-    val displayLimit = if (useMph) (telemetry.speedLimitKmh * 0.621371f).roundToInt() else telemetry.speedLimitKmh
+    val displayLimit = if (useMph) (telemetry.speedLimitKmh * 0.621371f).roundToInt() else telemetry.speedLimitKmh.roundToInt()
+    val displayCruise = if (useMph) (telemetry.cruiseSpeedKmh * 0.621371f).roundToInt() else telemetry.cruiseSpeedKmh.roundToInt()
     val speedUnit = if (useMph) "MPH" else "KM/H"
     val overSpeed = displayLimit > 0 && displaySpeed > displayLimit + 3
 
+    val isEv = telemetry.isEvPowertrainDetected
     val gearText = when {
         telemetry.gear < 0 -> "R${-telemetry.gear}"
         telemetry.gear == 0 -> "N"
+        isEv && telemetry.forwardGears <= 2 -> "D"
+        isEv -> "E${telemetry.gear}"
         else -> "D${telemetry.gear}"
     }
 
@@ -101,8 +105,8 @@ fun DashboardGauges(
                 )
                 Column {
                     Text(speedUnit, color = Color.Gray, fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                    if (telemetry.isCruiseActive && telemetry.cruiseSpeedKmh > 0) {
-                        Text("CC ${telemetry.cruiseSpeedKmh}", color = Color(0xFF00E5FF), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                    if (telemetry.isCruiseActive && displayCruise > 0) {
+                        Text("CC $displayCruise", color = Color(0xFF00E5FF), fontSize = 8.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 if (displayLimit > 0) {
@@ -137,20 +141,20 @@ fun DashboardGauges(
                     )
                 }
                 if (telemetry.retarderLevel > 0) {
-                    Text("RET LVL ${telemetry.retarderLevel}", color = Color(0xFFFF9100), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                    Text(if (isEv) "RGN LVL ${telemetry.retarderLevel}" else "RET LVL ${telemetry.retarderLevel}", color = Color(0xFFFF9100), fontSize = 8.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
-            // Right: Segmented RPM Tachometer Bar + Numeric RPM
+            // Right: Segmented RPM / EV Power Bar
             Column(horizontalAlignment = Alignment.End, modifier = Modifier.width(108.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("RPM", color = Color.Gray, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                    Text(if (isEv && telemetry.isRegenActive) "REGEN" else if (isEv) "PWR kW" else "RPM", color = if (isEv && telemetry.isRegenActive) Color(0xFF00E676) else Color.Gray, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "${telemetry.engineRpm.roundToInt()}",
-                        color = if (rpmRatio > 0.85f) Color(0xFFFF5252) else Color.White,
+                        text = if (isEv) "${telemetry.motorPowerKw}" else "${telemetry.engineRpm.roundToInt()}",
+                        color = if (isEv && telemetry.isRegenActive) Color(0xFF00E676) else if (!isEv && rpmRatio > 0.85f) Color(0xFFFF5252) else Color.White,
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold
@@ -196,7 +200,7 @@ fun DashboardGauges(
                 modifier = Modifier.weight(1f)
             )
             MiniGaugeBar(
-                label = "FUEL ${telemetry.fuelPercent}%",
+                label = if (isEv) "BATT ${telemetry.fuelPercent}%" else "FUEL ${telemetry.fuelPercent}%",
                 fraction = (telemetry.fuelPercent / 100f).coerceIn(0f, 1f),
                 barColor = if (telemetry.fuelPercent < 15) Color(0xFFFF9100) else Color(0xFF00E676),
                 modifier = Modifier.weight(1f)

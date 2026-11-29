@@ -47,4 +47,68 @@ class SteeringPipelineTest {
         val fullLockHighSpeed = SteeringMath.shapeAngle(45f, 45f, 120f, settings, coachSmoothMode = false)
         assertEquals(0.82f, fullLockHighSpeed, 1e-3f)
     }
+
+    @Test
+    fun parkingOverRotationUnwrapsAndReturnsToZeroWithoutClampDrift() {
+        val unwrapper = MultiTurnTwistUnwrapper(maxInternalAbsDeg = 1080f)
+        unwrapper.reset(0f, 0f)
+        // Rotate clockwise right up to +135 deg while parking (well past 45 deg lock limit)
+        var angle = 0f
+        for (step in 15..135 step 15) {
+            angle = unwrapper.update(QuaternionSteeringMath.wrapAngle180(step.toFloat()))
+        }
+        assertEquals(135f, angle, 0.05f)
+        // Unwind back to 0 deg
+        for (step in 120 downTo 0 step 15) {
+            angle = unwrapper.update(QuaternionSteeringMath.wrapAngle180(step.toFloat()))
+        }
+        assertEquals(0f, angle, 0.05f)
+
+        // Multi-turn 1:1 lock crossing +-180 deg and +-360 deg up to +450 deg and back
+        unwrapper.reset(0f, 0f)
+        for (step in 30..450 step 30) {
+            angle = unwrapper.update(QuaternionSteeringMath.wrapAngle180(step.toFloat()))
+        }
+        assertEquals(450f, angle, 0.05f)
+        for (step in 420 downTo 0 step 30) {
+            angle = unwrapper.update(QuaternionSteeringMath.wrapAngle180(step.toFloat()))
+        }
+        assertEquals(0f, angle, 0.05f)
+    }
+
+    @Test
+    fun posturePitchAndSlouchProduceZeroTwistCrossTalkAcrossHoldingStyles() {
+        // Test across Flat (0 deg), Lap Angled (45 deg), and Upright (85 deg) holding bases
+        listOf(0f, 45f, 85f).forEach { basePitchDeg ->
+            val qRef = Quat.fromAxisAngle(1f, 0f, 0f, Math.toRadians(basePitchDeg.toDouble()).toFloat())
+            // User pitches wrist +35 deg while rolling wheel +32 deg clockwise (around -Z)
+            val qPitch = Quat.fromAxisAngle(1f, 0f, 0f, Math.toRadians(35.0).toFloat())
+            val qRollRight32 = Quat.fromAxisAngle(0f, 0f, 1f, Math.toRadians(-32.0).toFloat())
+            val qCurr = qRef.mul(qPitch).mul(qRollRight32)
+            val twist = QuaternionSteeringMath.relativeClockwiseTwistDeg(qRef, qCurr)
+            assertEquals("Pitch cross-talk check at base=$basePitchDeg", 32.0f, twist, 0.2f)
+        }
+    }
+
+    @Test
+    fun gravityOnlyFallbackAndStationaryBiasTrackerWorkCleanly() {
+        // Stationary bias tracker converges only during calm frames, never during turns
+        val tracker = StationaryGyroBiasTracker()
+        val trueBiasZ = 0.015f
+        for (i in 1..20) {
+            // Fast turn should never update bias
+            tracker.update(0.0f, 0.0f, 0.45f, 0.1f, 0.02f)
+        }
+        assertEquals(0f, tracker.biasZ, 1e-5f)
+
+        for (i in 1..150) {
+            // Calm stationary reading for 3.0s at 50Hz
+            tracker.update(0.0f, 0.0f, trueBiasZ, 0.05f, 0.02f)
+        }
+        assertTrue("Stationary bias should converge toward trueBiasZ", tracker.biasZ > 0.010f)
+
+        // Tier-3 3D gravity vector projection handles Landscape +90 deg right turn cleanly
+        val deg = QuaternionSteeringMath.computeGravityOnlyAngleDeg(9.81f, 0f, 0f, 9.81f)!!
+        assertEquals(90.0f, deg, 0.1f)
+    }
 }

@@ -45,17 +45,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ets2controller.config.COACH_QUICK_DOCK_BITS
 import com.ets2controller.config.DEFAULT_QUICK_DOCK_BITS
 import com.ets2controller.config.normalizeQuickDockBits
 import com.ets2controller.config.placeInQuickDockSlot
 import com.ets2controller.config.swapQuickDockSlots
+import com.ets2controller.haptics.HapticCue
 import com.ets2controller.network.TruckTelemetryV2
+import com.ets2controller.network.UiNavCommand
 import com.ets2controller.ui.theme.*
 import kotlinx.coroutines.launch
 
 /**
  * Quick dock: editable bottom drawer of eight customizable controls over a dimmed cockpit.
- * Supports smooth drag-to-close physics, slot reordering, and swapping any action from the More catalog.
+ * Coordinates seamlessly with the unified TRUCK | COACH toggle (separate dock slots per mode).
  */
 @Composable
 fun QuickDockOverlay(
@@ -68,10 +71,17 @@ fun QuickDockOverlay(
     sheetModifier: Modifier = Modifier,
     onTrigger: (Int) -> Unit,
     onHoldChange: (Int, Boolean) -> Unit = { _, _ -> },
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    coachMode: Boolean = false,
+    onToggleCoachMode: (Boolean) -> Unit = {},
+    onUiCommand: (Byte) -> Unit = {},
+    isEv: Boolean = false
 ) {
+    val playCue = LocalHapticCue.current
     val reduceMotion = LocalReduceMotion.current
-    val dockSlots = remember(quickDockBits) { normalizeQuickDockBits(quickDockBits) }
+    val defaults = if (coachMode) COACH_QUICK_DOCK_BITS else DEFAULT_QUICK_DOCK_BITS
+    val dockSlots = remember(quickDockBits, coachMode) { normalizeQuickDockBits(quickDockBits, defaults) }
+    val groups = remember(coachMode) { orderedControlGroups(coachMode) }
     var editMode by remember { mutableStateOf(false) }
     var pickingSlot by remember { mutableStateOf<Int?>(null) }
 
@@ -137,14 +147,42 @@ fun QuickDockOverlay(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    if (editMode) "QUICK DOCK \u00B7 TAP SLOT TO SWAP OR \u25C0 \u25B6 TO MOVE" else "QUICK DOCK \u00B7 SWIPE DOWN TO CLOSE",
-                    color = if (editMode) accentColor else TextMuted,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (editMode) "TAP SLOT TO SWAP OR \u25C0 \u25B6" else "QUICK DOCK",
+                        color = if (editMode) accentColor else TextMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    // 1-tap TRUCK | COACH mode pill
+                    Row(
+                        modifier = Modifier
+                            .height(24.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(CockpitDeep)
+                            .border(1.dp, CockpitBorder, RoundedCornerShape(6.dp))
+                    ) {
+                        listOf(false to "TRUCK", true to "COACH").forEach { (isCoach, label) ->
+                            val on = coachMode == isCoach
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .background(if (on) accentColor else Color.Transparent)
+                                    .clickable {
+                                        playCue(HapticCue.SWITCH_CLICK, 0.9f)
+                                        onToggleCoachMode(isCoach)
+                                        pickingSlot = null
+                                    }
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(label, color = if (on) DarkBackground else TextMuted, fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                    }
+                }
                 Box(modifier = Modifier.size(width = 44.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(CockpitBorderStrong))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (editMode) {
@@ -158,7 +196,7 @@ fun QuickDockOverlay(
                                 .background(CockpitTile)
                                 .border(1.dp, ScaniaAmber.copy(alpha = 0.45f), RoundedCornerShape(7.dp))
                                 .clickable {
-                                    onUpdateQuickDock(DEFAULT_QUICK_DOCK_BITS)
+                                    onUpdateQuickDock(defaults)
                                     pickingSlot = null
                                 }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
@@ -218,7 +256,8 @@ fun QuickDockOverlay(
                         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        val cols = if (twoRows) listOf(CONTROL_GROUPS) else listOf(CONTROL_GROUPS.take(5), CONTROL_GROUPS.drop(5))
+                        val mid = (groups.size + 1) / 2
+                        val cols = if (twoRows) listOf(groups) else listOf(groups.take(mid), groups.drop(mid))
                         cols.forEach { colGroups ->
                             Column(
                                 modifier = Modifier.weight(1f),
@@ -248,7 +287,7 @@ fun QuickDockOverlay(
                                                             shape = RoundedCornerShape(7.dp)
                                                         )
                                                         .clickable {
-                                                            onUpdateQuickDock(placeInQuickDockSlot(dockSlots, activeSlot, action.bit))
+                                                            onUpdateQuickDock(placeInQuickDockSlot(dockSlots, activeSlot, action.bit, defaults))
                                                             pickingSlot = null
                                                         }
                                                         .padding(horizontal = 4.dp),
@@ -332,7 +371,7 @@ fun QuickDockOverlay(
                                                 .semantics { contentDescription = "Move slot ${slotIdx + 1} left" }
                                                 .clip(RoundedCornerShape(4.dp))
                                                 .clickable(enabled = slotIdx > 0) {
-                                                    onUpdateQuickDock(swapQuickDockSlots(dockSlots, slotIdx, slotIdx - 1))
+                                                    onUpdateQuickDock(swapQuickDockSlots(dockSlots, slotIdx, slotIdx - 1, defaults))
                                                     pickingSlot = null
                                                 }
                                                 .padding(horizontal = 4.dp, vertical = 1.dp)
@@ -355,7 +394,7 @@ fun QuickDockOverlay(
                                                 .semantics { contentDescription = "Move slot ${slotIdx + 1} right" }
                                                 .clip(RoundedCornerShape(4.dp))
                                                 .clickable(enabled = slotIdx < dockSlots.lastIndex) {
-                                                    onUpdateQuickDock(swapQuickDockSlots(dockSlots, slotIdx, slotIdx + 1))
+                                                    onUpdateQuickDock(swapQuickDockSlots(dockSlots, slotIdx, slotIdx + 1, defaults))
                                                     pickingSlot = null
                                                 }
                                                 .padding(horizontal = 4.dp, vertical = 1.dp)
@@ -363,7 +402,7 @@ fun QuickDockOverlay(
                                     }
                                     DIcon(tile.icon, if (isPicked) accentColor else TextBright, Modifier.size(16.dp))
                                     Text(
-                                        tile.label.uppercase(),
+                                        controlDisplayLabel(tile, isEv).uppercase(),
                                         color = if (isPicked) accentColor else TextBright,
                                         fontSize = 8.sp,
                                         lineHeight = 9.sp,
@@ -375,7 +414,7 @@ fun QuickDockOverlay(
                             } else {
                                 val on = isControlActive(tile.bit, telemetry)
                                 DTile(
-                                    label = tile.label.uppercase(),
+                                    label = controlDisplayLabel(tile, isEv).uppercase(),
                                     icon = tile.icon,
                                     modifier = Modifier.fillMaxWidth().height(60.dp),
                                     tint = if (on) accentColor else TextBright,
@@ -384,7 +423,12 @@ fun QuickDockOverlay(
                                     holdMs = holdMs,
                                     slideOffCancel = slideOffCancel,
                                     onPressChanged = if (tile.momentary) { held -> onHoldChange(tile.bit, held) } else null,
-                                    onTap = { if (!tile.momentary) onTrigger(tile.bit) }
+                                    onTap = {
+                                        if (!tile.momentary) {
+                                            onTrigger(tile.bit)
+                                            if (tile.bit == 30) onUiCommand(UiNavCommand.ENTER)
+                                        }
+                                    }
                                 )
                             }
                         }

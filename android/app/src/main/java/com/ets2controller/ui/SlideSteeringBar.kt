@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ets2controller.haptics.HapticCue
 import com.ets2controller.ui.theme.*
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -64,7 +65,10 @@ fun SlideSteeringBar(
     val pos = remember { Animatable(0f) }
     val currentOnSteer by rememberUpdatedState(onSteerChange)
     val density = LocalDensity.current
+    val playCue = LocalHapticCue.current
     var dragging by remember { mutableStateOf(false) }
+    var lastNotch by remember { mutableIntStateOf(0) }
+    var centerArmed by remember { mutableStateOf(false) }
     val handleScale by animateFloatAsState(
         targetValue = if (dragging) 1.07f else 1f,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium),
@@ -72,7 +76,26 @@ fun SlideSteeringBar(
     )
 
     LaunchedEffect(Unit) {
-        snapshotFlow { pos.value }.collect { currentOnSteer(slideCurve(it)) }
+        snapshotFlow { pos.value }.collect { raw ->
+            val shaped = slideCurve(raw)
+            currentOnSteer(shaped)
+            if (dragging) {
+                val notch = (abs(shaped) * 6f).toInt()
+                if (notch != lastNotch) {
+                    lastNotch = notch
+                    if (notch > 0) playCue(HapticCue.STEER_NOTCH, 0.7f)
+                }
+                if (abs(shaped) > 0.08f) {
+                    centerArmed = true
+                } else if (centerArmed && abs(shaped) < 0.03f) {
+                    centerArmed = false
+                    playCue(HapticCue.STEER_CENTER, 0.85f)
+                }
+            } else {
+                lastNotch = 0
+                centerArmed = false
+            }
+        }
     }
 
     BoxWithConstraints(

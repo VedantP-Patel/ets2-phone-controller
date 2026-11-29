@@ -406,6 +406,7 @@ fun SettingsDialog(
                                 casterSpringStrength = casterSpring,
                                 clusterTheme = clusterTheme,
                                 speedUnitMph = useMph,
+                                speedUnitMode = if (useMph) "MPH" else "KMH",
                                 hapticFeedbackEnabled = hapticEnabled,
                                 forceFeedbackEnabled = ffbEnabled,
                                 soundEffectsEnabled = soundEnabled,

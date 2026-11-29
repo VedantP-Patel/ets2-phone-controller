@@ -3,6 +3,11 @@ package com.ets2controller.config
 import android.content.Context
 import android.content.SharedPreferences
 
+const val MAX_CONTROL_BIT = 83
+
+val DEFAULT_QUICK_DOCK_BITS: List<Int> = listOf(1, 2, 22, 58, 54, 55, 32, 59)
+val COACH_QUICK_DOCK_BITS: List<Int> = listOf(1, 30, 64, 65, 58, 66, 50, 53)
+
 data class ControllerSettings(
     val serverIp: String = "",
     val serverPort: Int = 5005,
@@ -17,6 +22,7 @@ data class ControllerSettings(
     val casterSpringStrength: Float = 0.0f, // 0.0 to 1.0
     val clusterTheme: String = "SCANIA_AMBER", // SCANIA_AMBER, VOLVO_CYAN, MERCEDES_GREEN, DAF_WHITE
     val speedUnitMph: Boolean = false,
+    val speedUnitMode: String = "AUTO", // AUTO, KMH, MPH
     val hapticFeedbackEnabled: Boolean = true,
     val forceFeedbackEnabled: Boolean = true,
     val soundEffectsEnabled: Boolean = true,
@@ -41,13 +47,32 @@ data class ControllerSettings(
     val relativePedalDrag: Boolean = false,
     val reduceMotion: Boolean = false,
     val orientationMode: String = "LANDSCAPE", // LANDSCAPE, REVERSE, SENSOR
-    val quickDockBits: List<Int> = DEFAULT_QUICK_DOCK_BITS
-)
+    val quickDockBits: List<Int> = DEFAULT_QUICK_DOCK_BITS,
+    val coachQuickDockBits: List<Int> = COACH_QUICK_DOCK_BITS,
+    val coachMode: Boolean = false,
+    val autoDetectCoachMode: Boolean = true,
+    val radioUsePhoneStream: Boolean = false,
+    val blinkerHapticEnabled: Boolean = false,
+    val warningHapticsEnabled: Boolean = true,
+    val gyroBiasX: Float = 0f,
+    val gyroBiasY: Float = 0f,
+    val gyroBiasZ: Float = 0f,
+    val powertrainMode: String = "AUTO", // AUTO, DIESEL, ELECTRIC
+    val hapticFollowSystemTouch: Boolean = false
+) {
+    val activeQuickDockBits: List<Int>
+        get() = if (coachMode) coachQuickDockBits else quickDockBits
+}
 
-val DEFAULT_QUICK_DOCK_BITS: List<Int> = listOf(1, 2, 22, 58, 54, 55, 32, 59)
-
-fun normalizeQuickDockBits(bits: List<Int>): List<Int> {
-    val clean = bits.filter { it in 0..63 }.distinct().toMutableList()
+fun normalizeQuickDockBits(
+    bits: List<Int>,
+    defaults: List<Int> = DEFAULT_QUICK_DOCK_BITS
+): List<Int> {
+    val clean = bits.filter { it in 0..MAX_CONTROL_BIT }.distinct().toMutableList()
+    for (fallback in defaults) {
+        if (clean.size >= 8) break
+        if (fallback !in clean) clean.add(fallback)
+    }
     for (fallback in DEFAULT_QUICK_DOCK_BITS) {
         if (clean.size >= 8) break
         if (fallback !in clean) clean.add(fallback)
@@ -55,8 +80,13 @@ fun normalizeQuickDockBits(bits: List<Int>): List<Int> {
     return clean.take(8)
 }
 
-fun swapQuickDockSlots(bits: List<Int>, fromIdx: Int, toIdx: Int): List<Int> {
-    val list = normalizeQuickDockBits(bits).toMutableList()
+fun swapQuickDockSlots(
+    bits: List<Int>,
+    fromIdx: Int,
+    toIdx: Int,
+    defaults: List<Int> = DEFAULT_QUICK_DOCK_BITS
+): List<Int> {
+    val list = normalizeQuickDockBits(bits, defaults).toMutableList()
     if (fromIdx !in list.indices || toIdx !in list.indices || fromIdx == toIdx) return list
     val tmp = list[fromIdx]
     list[fromIdx] = list[toIdx]
@@ -64,9 +94,14 @@ fun swapQuickDockSlots(bits: List<Int>, fromIdx: Int, toIdx: Int): List<Int> {
     return list
 }
 
-fun placeInQuickDockSlot(bits: List<Int>, slotIdx: Int, newBit: Int): List<Int> {
-    val list = normalizeQuickDockBits(bits).toMutableList()
-    if (slotIdx !in list.indices || newBit !in 0..63) return list
+fun placeInQuickDockSlot(
+    bits: List<Int>,
+    slotIdx: Int,
+    newBit: Int,
+    defaults: List<Int> = DEFAULT_QUICK_DOCK_BITS
+): List<Int> {
+    val list = normalizeQuickDockBits(bits, defaults).toMutableList()
+    if (slotIdx !in list.indices || newBit !in 0..MAX_CONTROL_BIT) return list
     val existingIdx = list.indexOf(newBit)
     if (existingIdx >= 0) {
         val old = list[slotIdx]
@@ -78,8 +113,34 @@ fun placeInQuickDockSlot(bits: List<Int>, slotIdx: Int, newBit: Int): List<Int> 
     return list
 }
 
+fun resolveCoachAutoDetect(
+    prevBusDetected: Boolean?,
+    currentBusDetected: Boolean,
+    currentCoachMode: Boolean,
+    autoDetectEnabled: Boolean
+): Pair<Boolean, Boolean> {
+    if (!autoDetectEnabled) return currentCoachMode to currentBusDetected
+    val nextCoach = when {
+        prevBusDetected == null -> if (currentBusDetected) true else currentCoachMode
+        !prevBusDetected && currentBusDetected -> true
+        prevBusDetected && !currentBusDetected -> false
+        else -> currentCoachMode
+    }
+    return nextCoach to currentBusDetected
+}
+
+fun resolveIsElectricVehicle(
+    powertrainMode: String,
+    telemetry: com.ets2controller.network.TruckTelemetryV2,
+    schedule: com.ets2controller.network.TripSchedule = com.ets2controller.network.TripSchedule()
+): Boolean = when (powertrainMode) {
+    "ELECTRIC" -> true
+    "DIESEL" -> false
+    else -> telemetry.isEvPowertrainDetected || schedule.isEvPowertrain
+}
+
 class SettingsRepository(context: Context) {
-    private val prefs: SharedPreferences = 
+    private val prefs: SharedPreferences =
         context.getSharedPreferences("ets2_controller_prefs", Context.MODE_PRIVATE)
 
     fun loadSettings(): ControllerSettings {
@@ -97,6 +158,9 @@ class SettingsRepository(context: Context) {
         val savedCurve = prefs.getFloat("curve_power", 1.0f)
         val effectiveCurve = if (savedCurve >= 1.35f && savedCurve <= 1.45f) 1.0f else savedCurve
 
+        val legacyMph = prefs.getBoolean("speed_unit_mph", false)
+        val unitMode = prefs.getString("speed_unit_mode", null) ?: if (legacyMph) "MPH" else "AUTO"
+
         return ControllerSettings(
             serverIp = effectiveIp,
             serverPort = prefs.getInt("server_port", 5005),
@@ -110,7 +174,8 @@ class SettingsRepository(context: Context) {
             wheelDegreesRange = prefs.getFloat("wheel_degrees_range", 900.0f),
             casterSpringStrength = prefs.getFloat("caster_spring", 0.0f),
             clusterTheme = prefs.getString("cluster_theme", "SCANIA_AMBER") ?: "SCANIA_AMBER",
-            speedUnitMph = prefs.getBoolean("speed_unit_mph", false),
+            speedUnitMph = (unitMode == "MPH"),
+            speedUnitMode = unitMode,
             hapticFeedbackEnabled = prefs.getBoolean("haptics", true),
             forceFeedbackEnabled = prefs.getBoolean("ffb", true),
             soundEffectsEnabled = prefs.getBoolean("sound_effects", true),
@@ -133,14 +198,25 @@ class SettingsRepository(context: Context) {
             relativePedalDrag = prefs.getBoolean("relative_pedal_drag", false),
             reduceMotion = prefs.getBoolean("reduce_motion", false),
             orientationMode = prefs.getString("orientation_mode", "LANDSCAPE") ?: "LANDSCAPE",
-            quickDockBits = parseQuickDockBits(prefs.getString("quick_dock_bits", null))
+            quickDockBits = parseQuickDockBits(prefs.getString("quick_dock_bits", null), DEFAULT_QUICK_DOCK_BITS),
+            coachQuickDockBits = parseQuickDockBits(prefs.getString("coach_quick_dock_bits", null), COACH_QUICK_DOCK_BITS),
+            coachMode = prefs.getBoolean("coach_mode", false),
+            autoDetectCoachMode = prefs.getBoolean("auto_detect_coach_mode", true),
+            radioUsePhoneStream = prefs.getBoolean("radio_use_phone_stream", false),
+            blinkerHapticEnabled = prefs.getBoolean("blinker_haptic_enabled", false),
+            warningHapticsEnabled = prefs.getBoolean("warning_haptics_enabled", true),
+            gyroBiasX = prefs.getFloat("gyro_bias_x", 0f),
+            gyroBiasY = prefs.getFloat("gyro_bias_y", 0f),
+            gyroBiasZ = prefs.getFloat("gyro_bias_z", 0f),
+            powertrainMode = prefs.getString("powertrain_mode", "AUTO") ?: "AUTO",
+            hapticFollowSystemTouch = prefs.getBoolean("haptic_follow_system_touch", false)
         )
     }
 
-    private fun parseQuickDockBits(raw: String?): List<Int> {
-        if (raw.isNullOrBlank()) return DEFAULT_QUICK_DOCK_BITS
+    private fun parseQuickDockBits(raw: String?, defaults: List<Int>): List<Int> {
+        if (raw.isNullOrBlank()) return defaults
         val parsed = raw.split(',').mapNotNull { it.trim().toIntOrNull() }
-        return if (parsed.isEmpty()) DEFAULT_QUICK_DOCK_BITS else normalizeQuickDockBits(parsed)
+        return if (parsed.isEmpty()) defaults else normalizeQuickDockBits(parsed, defaults)
     }
 
     fun saveSettings(settings: ControllerSettings) {
@@ -157,7 +233,8 @@ class SettingsRepository(context: Context) {
             .putFloat("wheel_degrees_range", settings.wheelDegreesRange)
             .putFloat("caster_spring", settings.casterSpringStrength)
             .putString("cluster_theme", settings.clusterTheme)
-            .putBoolean("speed_unit_mph", settings.speedUnitMph)
+            .putBoolean("speed_unit_mph", settings.speedUnitMode == "MPH" || settings.speedUnitMph)
+            .putString("speed_unit_mode", settings.speedUnitMode)
             .putBoolean("haptics", settings.hapticFeedbackEnabled)
             .putBoolean("ffb", settings.forceFeedbackEnabled)
             .putBoolean("sound_effects", settings.soundEffectsEnabled)
@@ -180,7 +257,18 @@ class SettingsRepository(context: Context) {
             .putBoolean("relative_pedal_drag", settings.relativePedalDrag)
             .putBoolean("reduce_motion", settings.reduceMotion)
             .putString("orientation_mode", settings.orientationMode)
-            .putString("quick_dock_bits", normalizeQuickDockBits(settings.quickDockBits).joinToString(","))
+            .putString("quick_dock_bits", normalizeQuickDockBits(settings.quickDockBits, DEFAULT_QUICK_DOCK_BITS).joinToString(","))
+            .putString("coach_quick_dock_bits", normalizeQuickDockBits(settings.coachQuickDockBits, COACH_QUICK_DOCK_BITS).joinToString(","))
+            .putBoolean("coach_mode", settings.coachMode)
+            .putBoolean("auto_detect_coach_mode", settings.autoDetectCoachMode)
+            .putBoolean("radio_use_phone_stream", settings.radioUsePhoneStream)
+            .putBoolean("blinker_haptic_enabled", settings.blinkerHapticEnabled)
+            .putBoolean("warning_haptics_enabled", settings.warningHapticsEnabled)
+            .putFloat("gyro_bias_x", settings.gyroBiasX)
+            .putFloat("gyro_bias_y", settings.gyroBiasY)
+            .putFloat("gyro_bias_z", settings.gyroBiasZ)
+            .putString("powertrain_mode", settings.powertrainMode)
+            .putBoolean("haptic_follow_system_touch", settings.hapticFollowSystemTouch)
             .apply()
     }
 }

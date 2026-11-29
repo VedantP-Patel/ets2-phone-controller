@@ -10,11 +10,50 @@ $files = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
 
 $myDocs = [Environment]::GetFolderPath('MyDocuments')
 $uProf = $env:USERPROFILE
-$docRoots = @(
+$docRootList = [System.Collections.Generic.List[string]]::new()
+foreach ($r in @(
     "$myDocs\Euro Truck Simulator 2",
     "$uProf\OneDrive\Documents\Euro Truck Simulator 2",
     "$uProf\Documents\Euro Truck Simulator 2"
-) | Where-Object { $_ } | Select-Object -Unique
+)) {
+    if ($r) { $docRootList.Add($r) }
+}
+
+# Scan Windows shortcuts (.lnk) on Desktop / Start Menu for custom -homedir launches (dual-version setups)
+try {
+    $lnkDirs = @(
+        [Environment]::GetFolderPath('Desktop'),
+        [Environment]::GetFolderPath('CommonDesktopDirectory'),
+        [Environment]::GetFolderPath('Programs'),
+        [Environment]::GetFolderPath('CommonPrograms')
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+
+    if ($lnkDirs) {
+        $wsh = New-Object -ComObject WScript.Shell -ErrorAction SilentlyContinue
+        if ($wsh) {
+            foreach ($ld in $lnkDirs) {
+                Get-ChildItem -Path $ld -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+                    try {
+                        $sc = $wsh.CreateShortcut($_.FullName)
+                        $args = $sc.Arguments
+                        if ($args -and ($sc.TargetPath -like '*eurotrucks2.exe*' -or $args -match '-homedir')) {
+                            if ($args -match '-homedir(?:=|\s+)(?:"([^"]+)"|(\S+))') {
+                                $hd = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+                                $hd = $hd.Trim().TrimEnd('\', '/')
+                                if ($hd) {
+                                    $docRootList.Add((Join-Path $hd 'Euro Truck Simulator 2'))
+                                    $docRootList.Add($hd)
+                                }
+                            }
+                        }
+                    } catch {}
+                }
+            }
+        }
+    }
+} catch {}
+
+$docRoots = $docRootList | Where-Object { $_ } | Select-Object -Unique
 
 foreach ($root in $docRoots) {
     if (Test-Path $root) {
@@ -63,9 +102,13 @@ if ($CheckOnly) {
     foreach ($f in $uniqueFiles) {
         $raw = Get-Content -Path $f.FullName -Raw -ErrorAction SilentlyContinue
         $hasDevice = ($raw -like '*ets2_phone_cockpit*')
+        $hasSteer = ($raw -match 'mix\s+j_steer\s+`[^`]*joy\d*\.steering')
         $hasRadio = ($raw -like '*radio_play_pause*') -or ($raw -notmatch 'mix\s+radiotoggle\b')
-        $hasCoach = ($raw -like '*coach_display*') -or ($raw -notmatch 'mix\s+photo_mode\b')
-        if (-not ($hasDevice -and $hasRadio -and $hasCoach)) {
+        $hasCoach = ($raw -like '*coach_doors*') -or ($raw -notmatch 'mix\s+entrdoors\b')
+        $pedalsClean = ($raw -match 'constant\s+c_jzclutch\s+1\.0') -and
+                       ($raw -notmatch 'constant\s+c_ji(?:throttle|brake|clutch|steer)\s+1\.0') -and
+                       ($raw -notmatch 'mix\s+j_(?:steer|throttle|brake|clutch)_c\s+`[^`]*no_cstm_mod')
+        if (-not ($hasDevice -and $hasSteer -and $hasRadio -and $hasCoach -and $pedalsClean)) {
             $allBound = $false
             break
         }
@@ -158,7 +201,27 @@ $buttonMap = @{
     'geardrive'     = 'shift_drive'
     'gearreverse'   = 'shift_reverse'
     'cabinlight'    = 'coach_light'
-    'photo_mode'    = 'coach_display'
+    'photo_mode'    = 'photo_mode'
+    'entrdoors'     = 'coach_doors'
+    'parking_cams'  = 'parking_cams'
+    'infotainment'  = 'coach_infotainment'
+    'winlshadeup'   = 'sunshade_left_up'
+    'winlshadedwn'  = 'sunshade_left_down'
+    'winrshadeup'   = 'sunshade_right_up'
+    'winrshadedwn'  = 'sunshade_right_down'
+    'handbrake'     = 'handbrake'
+    'engbrakeauto'  = 'engine_brake_auto'
+    'retarderauto'  = 'retarder_auto'
+    'laneassmode'   = 'lane_assist_mode'
+    'tranpwrmode'   = 'power_mode'
+    'trlrsuspup'    = 'trailer_susp_up'
+    'trlrsuspdwn'   = 'trailer_susp_down'
+    'lwinclose'     = 'window_left_close'
+    'rwinclose'     = 'window_right_close'
+    'sb_activate'   = 'sb_activate'
+    'sb_swap'       = 'sb_swap'
+    'quickpark'     = 'quick_park'
+    'showhud'       = 'show_hud'
 }
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -206,11 +269,11 @@ foreach ($f in $uniqueFiles) {
     for ($i = 0; $i -lt $lines.Count; $i++) {
         $line = $lines[$i]
 
-        if ($line -match '^(.*constant\s+(?:c_jzthrottle|c_jzbrake)\s+)[\d\.]+(".*)$') {
+        if ($line -match '^(.*constant\s+(?:c_jzthrottle|c_jzbrake|c_jzclutch)\s+)[-+\d\.eE]+(".*)$') {
             $lines[$i] = $Matches[1] + '1.000000' + $Matches[2]
             continue
         }
-        if ($line -match '^(.*constant\s+(?:c_jzsteer|c_steer_dz)\s+)[\d\.]+(".*)$') {
+        if ($line -match '^(.*constant\s+(?:c_jzsteer|c_steer_dz|c_throt_dz|c_brake_dz|c_clutch_dz|c_jisteer|c_jithrottle|c_jibrake|c_jiclutch|c_mousesteer|c_mousepedal)\s+)[-+\d\.eE]+(".*)$') {
             $lines[$i] = $Matches[1] + '0.000000' + $Matches[2]
             continue
         }
@@ -232,6 +295,10 @@ foreach ($f in $uniqueFiles) {
         }
         elseif ($head -match '"mix\s+(\w+)\s+$') {
             $mixName = $Matches[1]
+            if ($mixName -eq 'j_steer_c' -or $mixName -eq 'j_throttle_c' -or $mixName -eq 'j_brake_c' -or $mixName -eq 'j_clutch_c') {
+                $lines[$i] = $head + $bt + '1' + $bt + $tail
+                continue
+            }
             if ($joySlot -eq 'joy' -and $expr -match '\bjoy\.b\d+\?0|(?:short|long)_press\(\)|modifier\([^)]*(?:short|long)_press\(\)\)') {
                 $cleanedB = [regex]::Replace($expr, '\|\|\s*modifier\([^`]*?(?:short|long)_press\([^)]*\)[^`]*?\)\s*(?=\|)', '')
                 $cleanedB = [regex]::Replace($cleanedB, '\|\|\s*(?:short|long)_press\((?:joy\.b\d+\?0)?\)\s*(?=\|)', '')
@@ -266,5 +333,22 @@ foreach ($f in $uniqueFiles) {
     }
 
     [System.IO.File]::WriteAllLines($f.FullName, $lines, $utf8NoBom)
+
+    # Also ensure config_local.cfg marks input as configured for wheel/pedals
+    $cfgLocal = Join-Path $f.DirectoryName 'config_local.cfg'
+    if (Test-Path $cfgLocal) {
+        $cfgLines = [System.Collections.Generic.List[string]](Get-Content -Path $cfgLocal -Encoding UTF8)
+        for ($c = 0; $c -lt $cfgLines.Count; $c++) {
+            if ($cfgLines[$c] -match '^(\s*uset\s+g_input_configured\s+)"[^"]*"(.*)$') {
+                $cfgLines[$c] = $Matches[1] + '"1"' + $Matches[2]
+            } elseif ($cfgLines[$c] -match '^(\s*uset\s+r_steering_wheel\s+)"[^"]*"(.*)$') {
+                $cfgLines[$c] = $Matches[1] + '"1"' + $Matches[2]
+            }
+        }
+        [System.IO.File]::WriteAllLines($cfgLocal, $cfgLines, $utf8NoBom)
+    }
+
     Write-Host ("  [OK] Patched $($f.FullName) ($joySlot): $boundAxes axes + $boundBtns buttons.") -ForegroundColor Green
+    $axisPreview = $lines | Where-Object { $_ -match '"input\s+j_(?:steer|throttle|brake|clutch)\s+' -or $_ -match 'mix\s+j_(?:steer|throttle|brake|clutch)_c\s+' }
+    foreach ($ap in $axisPreview) { Write-Host ("       " + $ap.Trim()) -ForegroundColor DarkGray }
 }

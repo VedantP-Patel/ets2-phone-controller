@@ -99,6 +99,15 @@ private val ICON_PATHS: Map<String, String> = mapOf(
     "star" to "M12 3l2.6 5.5 6 .9-4.3 4.2 1 6-5.3-2.8-5.3 2.8 1-6L3.4 9.4l6-.9z",
     "play" to "M7 5l12 7-12 7z",
     "dpad" to "M12 3l3 3h-6zM12 21l3-3h-6zM3 12l3-3v6zM21 12l-3-3v6z",
+    "doors" to "M4 4h7v16H4zM13 4h7v16h-7zM9 12h.01M15 12h.01",
+    "shade_up" to "M4 5h16M5 9h14l-1 4H6zM12 19v-4M9 17l3-3 3 3",
+    "shade_dn" to "M4 5h16M5 9h14l-1 6H6zM12 16v4M9 18l3 2 3-2",
+    "infotainment" to "M3 6h18v12H3zM7 10h6M7 14h4M16 10l3 2-3 2z",
+    "cursor" to "M5 3l14 9-6 2-3 6z",
+    "coach" to "M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v11H4zM4 11h16M7 17v2M17 17v2M7 14h2M15 14h2",
+    "comfort" to "M12 3a9 9 0 1 0 .01 0M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01",
+    "battery" to "M3 7h15v10H3zM18 10h3v4h-3zM6 10h6v4H6z",
+    "regen" to "M13 3 7 13h4l-1 8 6-10h-4zM4 12a8 8 0 0 1 3-6.2M20 12a8 8 0 0 1-3 6.2",
 )
 
 @androidx.compose.runtime.Composable
@@ -124,6 +133,9 @@ val LocalBlink = compositionLocalOf<State<Float>> { mutableStateOf(1f) }
 
 /** buzz(durationMs, amplitude 1..255). Provided by the cockpit screen. */
 val LocalBuzz = compositionLocalOf<(Long, Int) -> Unit> { { _, _ -> } }
+
+/** Semantic situation-aware haptics trigger. Provided by the cockpit screen / MainActivity. */
+val LocalHapticCue = compositionLocalOf<(com.ets2controller.haptics.HapticCue, Float) -> Unit> { { _, _ -> } }
 
 /** Active cluster theme accent color. Provided by the cockpit screen. */
 val LocalAccent = compositionLocalOf { com.ets2controller.ui.theme.ScaniaAmber }

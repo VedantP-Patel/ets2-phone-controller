@@ -18,12 +18,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ets2controller.haptics.HapticCue
 import com.ets2controller.ui.theme.CockpitBorder
 import com.ets2controller.ui.theme.CockpitPanel
 import com.ets2controller.ui.theme.GaugeAccent
@@ -174,7 +173,7 @@ fun CockpitButton(
     onPressStateChange: (Int, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptic = LocalHapticFeedback.current
+    val playCue = LocalHapticCue.current
     val hasGestures = def.swipeUpBit != null || def.swipeDownBit != null || def.longPressBit != null
 
     val bgColor = when {
@@ -214,7 +213,7 @@ fun CockpitButton(
                     val downTime = System.currentTimeMillis()
                     down.consume()
 
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    playCue(HapticCue.SWITCH_CLICK, 0.85f)
 
                     if (!hasGestures) {
                         // Standard instant-response button (Horn, Blinkers, Shifter, etc.)
@@ -247,17 +246,17 @@ fun CockpitButton(
                             if (!gestureTriggered) {
                                 if (dy < -swipeThresholdPx && def.swipeUpBit != null) {
                                     gestureTriggered = true
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    playCue(HapticCue.SWITCH_CLICK, 0.95f)
                                     onPressStateChange(def.swipeUpBit, true)
                                     onPressStateChange(def.swipeUpBit, false)
                                 } else if (dy > swipeThresholdPx && def.swipeDownBit != null) {
                                     gestureTriggered = true
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    playCue(HapticCue.SWITCH_CLICK, 0.95f)
                                     onPressStateChange(def.swipeDownBit, true)
                                     onPressStateChange(def.swipeDownBit, false)
                                 } else if (System.currentTimeMillis() - downTime > 420L && def.longPressBit != null) {
                                     gestureTriggered = true
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    playCue(HapticCue.HOLD_CONFIRM, 1.0f)
                                     onPressStateChange(def.longPressBit, true)
                                     onPressStateChange(def.longPressBit, false)
                                 }

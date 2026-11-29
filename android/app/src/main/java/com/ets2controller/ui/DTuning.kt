@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ets2controller.config.ControllerSettings
+import com.ets2controller.haptics.HapticCue
 import com.ets2controller.ui.theme.*
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -55,7 +56,14 @@ fun DTuningScreen(
     connectedIp: String = "",
     packetsPerSec: Int = 0,
     savedManualIp: String = "",
-    onSetManualIp: (String) -> Unit = {}
+    onSetManualIp: (String) -> Unit = {},
+    sensorTierLabel: String = "ROT+GYRO",
+    postureLabel: String = "UPRIGHT",
+    liveAngleDeg: Float = 0f,
+    estimatedBiasDegPerSec: Float = 0f,
+    isBiasSampling: Boolean = false,
+    onZeroCenterNow: () -> Unit = {},
+    onSampleBias: () -> Unit = {}
 ) {
     var s by remember { mutableStateOf(settings) }
     var tab by remember { mutableStateOf(0) }
@@ -116,30 +124,94 @@ fun DTuningScreen(
                         horizontalArrangement = Arrangement.spacedBy(18.dp)
                     ) {
                         when (activeTab) {
-                            0 -> SteeringTab(s, accent) { s = it }
+                            0 -> SteeringTab(
+                                s = s,
+                                accent = accent,
+                                sensorTierLabel = sensorTierLabel,
+                                postureLabel = postureLabel,
+                                liveAngleDeg = liveAngleDeg,
+                                estimatedBiasDegPerSec = estimatedBiasDegPerSec,
+                                isBiasSampling = isBiasSampling,
+                                onZeroCenterNow = onZeroCenterNow,
+                                onSampleBias = onSampleBias,
+                                onChange = { s = it }
+                            )
                             1 -> ControlsTab(s, accent) { s = it }
-                            2 -> Column(
-                                Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Toggle("Haptic feedback", "Short ticks on button presses", s.hapticFeedbackEnabled, accent) { s = s.copy(hapticFeedbackEnabled = it) }
-                                Toggle("Force feedback rumble", "Vibrates on rumble strips, curbs, and collisions", s.forceFeedbackEnabled, accent) { s = s.copy(forceFeedbackEnabled = it) }
-                                Toggle("Cockpit audio", "Relay tick, air hiss, shifter thunks, and air horn", s.soundEffectsEnabled, accent) { s = s.copy(soundEffectsEnabled = it) }
-                                Toggle("Steering detents", "A notch every 15 degrees of steering", s.steeringHapticTension, accent) { s = s.copy(steeringHapticTension = it) }
+                            2 -> {
+                                val playCue = LocalHapticCue.current
+                                Column(
+                                    Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Toggle("Haptic feedback", "Crisp LRA clicks, pedal & trackpad ticks", s.hapticFeedbackEnabled, accent) { s = s.copy(hapticFeedbackEnabled = it) }
+                                    Toggle("Force feedback rumble", "Crashes, shifts, suspension bumps & coach G-jerks", s.forceFeedbackEnabled, accent) { s = s.copy(forceFeedbackEnabled = it) }
+                                    Toggle("Warning haptics", "Overspeed, low air pressure & redline pulses", s.warningHapticsEnabled, accent) { s = s.copy(warningHapticsEnabled = it) }
+                                    Toggle("Steering detents & center", "Notches every 15\u00B0 plus center-crossing snap", s.steeringHapticTension, accent) { s = s.copy(steeringHapticTension = it) }
+                                }
+                                Column(
+                                    Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Toggle("Turn signal relay tick", "Subtle tactile tick when blinkers engage", s.blinkerHapticEnabled, accent) { s = s.copy(blinkerHapticEnabled = it) }
+                                    Toggle("Follow OS touch switch", "Off keeps steering, pedals & EV haptics working when system touch feedback is muted", s.hapticFollowSystemTouch, accent) { s = s.copy(hapticFollowSystemTouch = it) }
+                                    Toggle("Cockpit audio", "Relay tick, air hiss, EV chime, shifter, and air horn", s.soundEffectsEnabled, accent) { s = s.copy(soundEffectsEnabled = it) }
+                                    TuneSlider("Haptic strength", "${(s.hapticStrength * 100).roundToInt()}%", s.hapticStrength, 0.1f, 1f, accent) { s = s.copy(hapticStrength = it) }
+                                    Label("TEST HAPTIC FEEL")
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        listOf(
+                                            "Click" to HapticCue.SWITCH_CLICK,
+                                            "Hold" to HapticCue.HOLD_CONFIRM,
+                                            "EV On" to HapticCue.EV_MOTOR_READY,
+                                            "Regen" to HapticCue.EV_REGEN_ENGAGE,
+                                            "Crash" to HapticCue.COLLISION_IMPACT
+                                        ).forEach { (lbl, cue) ->
+                                            Box(
+                                                Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(8.dp))
+                                                    .background(CockpitDeep)
+                                                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                                    .clickable { playCue(cue, 1.0f) },
+                                                Alignment.Center
+                                            ) {
+                                                Text(lbl, color = TextBright, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            3 -> Column(
-                                Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Label("SPEED UNIT")
-                                Seg(listOf("km/h", "mph"), if (s.speedUnitMph) 1 else 0, accent) { s = s.copy(speedUnitMph = it == 1) }
-                                Label("COCKPIT THEME")
-                                val themes = listOf("SCANIA_AMBER", "VOLVO_CYAN", "MERCEDES_GREEN", "DAF_WHITE")
-                                Seg(listOf("Scania", "Volvo", "Mercedes", "DAF"), themes.indexOf(s.clusterTheme).coerceAtLeast(0), accent) { s = s.copy(clusterTheme = themes[it]) }
-                                Label("SCREEN ORIENTATION")
-                                val orientModes = listOf("LANDSCAPE", "REVERSE", "SENSOR")
-                                Seg(listOf("Lock L", "Lock R", "Auto"), orientModes.indexOf(s.orientationMode).coerceAtLeast(0), accent) { s = s.copy(orientationMode = orientModes[it]) }
-                                Toggle("Auto-cancel turn signals", "Cancels when the wheel straightens", s.autoCancelBlinkers, accent) { s = s.copy(autoCancelBlinkers = it) }
+                            3 -> {
+                                Column(
+                                    Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Label("VEHICLE PROFILE")
+                                    Seg(listOf("Truck", "Coach"), if (s.coachMode) 1 else 0, accent) { s = s.copy(coachMode = it == 1) }
+                                    Toggle("Auto-detect Coach job", "Switches to Coach mode automatically when driving a passenger route", s.autoDetectCoachMode, accent) { s = s.copy(autoDetectCoachMode = it) }
+                                    Label("POWERTRAIN (TRUCK & COACH)")
+                                    val ptModes = listOf("AUTO", "DIESEL", "ELECTRIC")
+                                    Seg(listOf("Auto", "Diesel", "Electric"), ptModes.indexOf(s.powertrainMode).coerceAtLeast(0), accent) {
+                                        s = s.copy(powertrainMode = ptModes[it])
+                                    }
+                                    Label("RADIO OUTPUT")
+                                    Seg(listOf("ETS2 PC", "Phone Stream"), if (s.radioUsePhoneStream) 1 else 0, accent) { s = s.copy(radioUsePhoneStream = it == 1) }
+                                }
+                                Column(
+                                    Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Label("SPEED UNIT")
+                                    val unitModes = listOf("AUTO", "KMH", "MPH")
+                                    Seg(listOf("Auto (Area)", "km/h", "mph"), unitModes.indexOf(s.speedUnitMode).coerceAtLeast(0), accent) {
+                                        val chosen = unitModes[it]
+                                        s = s.copy(speedUnitMode = chosen, speedUnitMph = (chosen == "MPH"))
+                                    }
+                                    Label("COCKPIT THEME")
+                                    val themes = listOf("SCANIA_AMBER", "VOLVO_CYAN", "MERCEDES_GREEN", "DAF_WHITE")
+                                    Seg(listOf("Scania", "Volvo", "Mercedes", "DAF"), themes.indexOf(s.clusterTheme).coerceAtLeast(0), accent) { s = s.copy(clusterTheme = themes[it]) }
+                                    Label("SCREEN ORIENTATION")
+                                    val orientModes = listOf("LANDSCAPE", "REVERSE", "SENSOR")
+                                    Seg(listOf("Lock L", "Lock R", "Auto"), orientModes.indexOf(s.orientationMode).coerceAtLeast(0), accent) { s = s.copy(orientationMode = orientModes[it]) }
+                                    Toggle("Auto-cancel turn signals", "Cancels when the wheel straightens", s.autoCancelBlinkers, accent) { s = s.copy(autoCancelBlinkers = it) }
+                                }
                             }
                             else -> Column(
                                 Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)
@@ -167,12 +239,70 @@ fun DTuningScreen(
 }
 
 @Composable
-private fun RowScope.SteeringTab(s: ControllerSettings, accent: Color, onChange: (ControllerSettings) -> Unit) {
+private fun RowScope.SteeringTab(
+    s: ControllerSettings,
+    accent: Color,
+    sensorTierLabel: String,
+    postureLabel: String,
+    liveAngleDeg: Float,
+    estimatedBiasDegPerSec: Float,
+    isBiasSampling: Boolean,
+    onZeroCenterNow: () -> Unit,
+    onSampleBias: () -> Unit,
+    onChange: (ControllerSettings) -> Unit
+) {
     val sens = (45f / s.steeringMaxAngleDeg).coerceIn(0.5f, 2.0f)
+    val playCue = LocalHapticCue.current
     Column(
         Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        Label("SENSOR DIAGNOSTICS & DRIFT LOCK")
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(CockpitDeep)
+                .border(1.dp, CockpitBorder, RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("$sensorTierLabel \u00B7 $postureLabel", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
+                Text("%+.1f\u00B0 \u00B7 bias %.2f\u00B0/s".format(liveAngleDeg, estimatedBiasDegPerSec), color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(
+                    Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(8.dp))
+                        .background(CockpitPanel)
+                        .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                        .clickable {
+                            playCue(HapticCue.STEER_CENTER, 1.0f)
+                            onZeroCenterNow()
+                        },
+                    Alignment.Center
+                ) {
+                    Text("Zero Center Now", color = TextBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                }
+                Box(
+                    Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(8.dp))
+                        .background(if (isBiasSampling) accent.copy(alpha = 0.22f) else CockpitPanel)
+                        .border(1.dp, if (isBiasSampling) accent else CockpitBorder, RoundedCornerShape(8.dp))
+                        .clickable(enabled = !isBiasSampling) {
+                            playCue(HapticCue.SWITCH_CLICK, 0.9f)
+                            onSampleBias()
+                        },
+                    Alignment.Center
+                ) {
+                    Text(
+                        if (isBiasSampling) "Hold Still 1.2s..." else "Calibrate Bias",
+                        color = if (isBiasSampling) accent else TextBright,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+        }
         Label("WHEEL RANGE")
         val ranges = listOf(540, 720, 900, 1080)
         Seg(ranges.map { "$it" }, ranges.indexOf(s.wheelDegreesRange.toInt()).coerceAtLeast(0), accent) { onChange(s.copy(wheelDegreesRange = ranges[it].toFloat())) }

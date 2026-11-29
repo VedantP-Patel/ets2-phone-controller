@@ -81,30 +81,34 @@ try {
             continue
         }
         $client = $listener.AcceptTcpClient()
+        $stream = $null
         try {
             $stream = $client.GetStream()
             $stream.ReadTimeout = 2000
             $buf = New-Object byte[] 2048
             $read = $stream.Read($buf, 0, $buf.Length)
-            $req = [System.Text.Encoding]::ASCII.GetString($buf, 0, $read)
-            $firstLine = ($req -split "`r`n")[0]
+            if ($read -gt 0) {
+                $req = [System.Text.Encoding]::ASCII.GetString($buf, 0, $read)
+                $firstLine = ($req -split "`r`n")[0]
 
-            if ($firstLine -match "GET /$apkName") {
-                $hdr = "HTTP/1.1 200 OK`r`nContent-Type: application/vnd.android.package-archive`r`nContent-Disposition: attachment; filename=`"$apkName`"`r`nContent-Length: $($apkBytes.Length)`r`nConnection: close`r`n`r`n"
-                $hdrBytes = [System.Text.Encoding]::ASCII.GetBytes($hdr)
-                $stream.Write($hdrBytes, 0, $hdrBytes.Length)
-                $stream.Write($apkBytes, 0, $apkBytes.Length)
-                Write-Host "  [OK] Served APK ($($apkBytes.Length) bytes) to $($client.Client.RemoteEndPoint)" -ForegroundColor Green
-            } else {
-                $hdr = "HTTP/1.1 200 OK`r`nContent-Type: text/html; charset=utf-8`r`nContent-Length: $($htmlBytes.Length)`r`nConnection: close`r`n`r`n"
-                $hdrBytes = [System.Text.Encoding]::ASCII.GetBytes($hdr)
-                $stream.Write($hdrBytes, 0, $hdrBytes.Length)
-                $stream.Write($htmlBytes, 0, $htmlBytes.Length)
+                if ($firstLine -match "GET /$apkName") {
+                    $hdr = "HTTP/1.1 200 OK`r`nContent-Type: application/vnd.android.package-archive`r`nContent-Disposition: attachment; filename=`"$apkName`"`r`nContent-Length: $($apkBytes.Length)`r`nConnection: close`r`n`r`n"
+                    $hdrBytes = [System.Text.Encoding]::ASCII.GetBytes($hdr)
+                    $stream.Write($hdrBytes, 0, $hdrBytes.Length)
+                    $stream.Write($apkBytes, 0, $apkBytes.Length)
+                    Write-Host "  [OK] Served APK ($($apkBytes.Length) bytes) to $($client.Client.RemoteEndPoint)" -ForegroundColor Green
+                } else {
+                    $hdr = "HTTP/1.1 200 OK`r`nContent-Type: text/html; charset=utf-8`r`nContent-Length: $($htmlBytes.Length)`r`nConnection: close`r`n`r`n"
+                    $hdrBytes = [System.Text.Encoding]::ASCII.GetBytes($hdr)
+                    $stream.Write($hdrBytes, 0, $hdrBytes.Length)
+                    $stream.Write($htmlBytes, 0, $htmlBytes.Length)
+                }
+                $stream.Flush()
             }
-            $stream.Flush()
         } catch {
         } finally {
-            $client.Close()
+            if ($stream) { try { $stream.Dispose() } catch {} }
+            try { $client.Close() } catch {}
         }
     }
 } finally {

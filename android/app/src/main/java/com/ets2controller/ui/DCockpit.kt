@@ -1,10 +1,5 @@
 package com.ets2controller.ui
 
-import android.content.Context
-import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -61,8 +56,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ets2controller.config.ControllerSettings
+import com.ets2controller.config.resolveIsElectricVehicle
+import com.ets2controller.haptics.CockpitHapticEngine
+import com.ets2controller.haptics.HapticCue
 import com.ets2controller.network.RadioStation
+import com.ets2controller.network.TrailPoint
+import com.ets2controller.network.TripSchedule
 import com.ets2controller.network.TruckTelemetryV2
+import com.ets2controller.network.UiNavCommand
 import com.ets2controller.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -113,33 +114,38 @@ fun DesignCockpitScreen(
     onToggleStreamPlayPause: () -> Unit = {},
     onStreamVolumeChange: (Float) -> Unit = {},
     onRequestRadioSync: () -> Unit = {},
-    onUiCommand: (Byte) -> Unit = {}
+    onUiCommand: (Byte) -> Unit = {},
+    tripSchedule: TripSchedule = TripSchedule(),
+    worldTrail: List<TrailPoint> = emptyList(),
+    streamNowPlaying: String? = null,
+    onClearTrail: () -> Unit = {},
+    onMouseCommand: (Int, Int, Int) -> Unit = { _, _, _ -> },
+    onStepEts2Radio: (Int) -> Unit = {},
+    hapticEngine: CockpitHapticEngine? = null,
+    sensorTierLabel: String = sensorModeLabel,
+    postureLabel: String = "UPRIGHT",
+    estimatedBiasDegPerSec: Float = 0f,
+    isClutchEngaged: Boolean = false,
+    isBiasSampling: Boolean = false,
+    onRegripClutchChange: (Boolean) -> Unit = {},
+    onSampleBiasClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val t = telemetry
     val accent = getThemeAccent(settings.clusterTheme)
 
-    val vibrator = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-        }
+    val activeHapticEngine = remember(hapticEngine, context) {
+        hapticEngine ?: CockpitHapticEngine(context)
     }
-    val buzz: (Long, Int) -> Unit = remember(settings.hapticFeedbackEnabled, settings.hapticStrength) {
-        { ms: Long, amp: Int ->
-            if (settings.hapticFeedbackEnabled && vibrator.hasVibrator()) {
-                val a = (amp * settings.hapticStrength / 0.8f).roundToInt().coerceIn(1, 255)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    vibrator.vibrate(VibrationEffect.createOneShot(ms, a))
-                } else {
-                    @Suppress("DEPRECATION")
-                    vibrator.vibrate(ms)
-                }
-            }
-        }
+    SideEffect {
+        activeHapticEngine.settings = settings
+    }
+    val playCue: (HapticCue, Float) -> Unit = remember(activeHapticEngine) {
+        { cue, intensity -> activeHapticEngine.play(cue, intensity) }
+    }
+    val buzz: (Long, Int) -> Unit = remember(activeHapticEngine) {
+        { ms: Long, amp: Int -> activeHapticEngine.playOneShot(ms, amp) }
     }
     val blink = rememberBlink()
 
@@ -156,25 +162,31 @@ fun DesignCockpitScreen(
     var radioOn by remember { mutableStateOf(false) }
     var ets2StationIdx by remember { mutableIntStateOf(0) }
     var recenterLabel by remember { mutableStateOf("CENTER") }
+    var recenterJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var brakeTempC by remember { mutableFloatStateOf(140f) }
 
-    LaunchedEffect(brake, t.speedKmh, t.retarderLevel, localRetarder) {
+    val isEv = resolveIsElectricVehicle(settings.powertrainMode, t, tripSchedule)
+    val latestBrake by rememberUpdatedState(brake)
+    val latestSpeedKmh by rememberUpdatedState(t.speedKmh)
+    val latestRetarder by rememberUpdatedState(maxOf(t.retarderLevel, localRetarder))
+    val latestEvRegen by rememberUpdatedState(isEv && (t.isRegenActive || latestRetarder > 0))
+    LaunchedEffect(Unit) {
         while (true) {
-            val r = maxOf(t.retarderLevel, localRetarder)
-            val gain = if (brake > 0.1f && t.speedKmh > 5f) brake * 6.5f else 0f
-            brakeTempC = (brakeTempC + gain - (1.8f + r * 0.6f)).coerceIn(140f, 440f)
             delay(250L)
+            val rawGain = if (latestBrake > 0.1f && latestSpeedKmh > 5f) latestBrake * 6.5f else 0f
+            val gain = if (latestEvRegen) rawGain * 0.45f else rawGain
+            brakeTempC = (brakeTempC + gain - (1.8f + latestRetarder * 0.6f)).coerceIn(140f, 440f)
         }
     }
 
     var startSweep by remember { mutableFloatStateOf(0f) }
-    var wasRunning by remember { mutableStateOf(t.isEngineRunning) }
-    LaunchedEffect(t.isEngineRunning) {
-        if (t.isEngineRunning && !wasRunning) {
+    var wasRunning by remember { mutableStateOf(t.isTractionMotorActive) }
+    LaunchedEffect(t.isTractionMotorActive) {
+        if (t.isTractionMotorActive && !wasRunning) {
             animate(0f, 1f, animationSpec = tween(500)) { v, _ -> startSweep = v }
             animate(1f, 0f, animationSpec = tween(650)) { v, _ -> startSweep = v }
         }
-        wasRunning = t.isEngineRunning
+        wasRunning = t.isTractionMotorActive
     }
 
     val brakeWins = settings.brakeWins && brake > 0.02f
@@ -184,12 +196,17 @@ fun DesignCockpitScreen(
 
     val isAuto = (t.safetyFlags and (1 shl 5)) != 0
     val rpmRatio = if (t.maxRpm > 100f) (t.engineRpm / t.maxRpm).coerceIn(0f, 1.1f) else 0f
-    val isRedline = rpmRatio > 0.90f
-    val shiftCue = !isAuto && rpmRatio > 0.86f
-    val k = if (settings.speedUnitMph) 0.621371f else 1f
-    val speed = (t.speedKmh * k).roundToInt()
-    val limit = if (t.speedLimitKmh > 0) (t.speedLimitKmh * k).roundToInt() else 0
-    val overspeed = limit > 0 && speed > limit + (5 * k).roundToInt()
+    val isRedline = !isEv && rpmRatio > 0.90f
+    val shiftCue = !isEv && !isAuto && rpmRatio > 0.86f
+    var ukAreaLatched by remember { mutableStateOf(false) }
+    LaunchedEffect(t.speedLimitKmh, t.worldX, t.worldZ) {
+        if (isInUkMapArea(t.worldX, t.worldZ) || isUkImperialLimit(t.speedLimitKmh)) ukAreaLatched = true
+        else if (isContinentalMetricLimit(t.speedLimitKmh) && !isInUkMapArea(t.worldX, t.worldZ)) ukAreaLatched = false
+    }
+    val speedDisplay = resolveSpeedDisplay(settings.speedUnitMode, t, ukAreaLatched)
+    val speed = speedDisplay.speed
+    val limit = speedDisplay.limit
+    val overspeed = speedDisplay.overspeed
     val rawAngle = if (mode == SteerMode.GYRO) rawAngleProvider() else padNorm * 45f
     val angle = ((rawAngle + 180f).mod(360f)) - 180f
     val centered = abs(angle) < 1.2f
@@ -198,6 +215,8 @@ fun DesignCockpitScreen(
     val gearText = when {
         t.gear == 0 -> "N"
         t.gear < 0 -> "R"
+        isEv && t.forwardGears <= 2 -> "D"
+        isEv -> "E${t.gear}"
         isAuto -> "D${t.gear}"
         else -> "${t.gear}"
     }
@@ -206,8 +225,11 @@ fun DesignCockpitScreen(
         shiftCue -> Banner("Shift up", "up", BrakePedalRed, true)
         isRedline -> Banner("Redline", "gauge", BrakePedalRed, true)
         t.isLowAir -> Banner("Low air", "air", accent, true)
-        t.fuelPercent in 1..15 -> Banner("Low fuel", "fuel", accent, true)
-        t.isCruiseActive -> Banner("Cruise ${(t.cruiseSpeedKmh * k).roundToInt()}", "gauge", CruiseSkyBlue, false)
+        isEv && t.isScsLowEnergyWarn -> Banner("Low battery", "flash", BrakePedalRed, true)
+        !isEv && t.fuelPercent in 1..15 -> Banner("Low fuel", "fuel", accent, true)
+        isEv && t.isRegenActive -> Banner("Regen ${t.motorPowerKw} kW", "regen", ConnectedGreen, false)
+        t.isCruiseActive -> Banner("Cruise ${speedDisplay.cruise} ${speedDisplay.unitLabel}", "gauge", CruiseSkyBlue, false)
+        sensorTierLabel.startsWith("ACCEL ONLY") && postureLabel == "FLAT" -> Banner("Hold upright \u00B7 No gyro", "warn", ScaniaAmber, false)
         else -> null
     }
     val layoutDir = LocalLayoutDirection.current
@@ -254,6 +276,7 @@ fun DesignCockpitScreen(
     CompositionLocalProvider(
         LocalBlink provides blink,
         LocalBuzz provides buzz,
+        LocalHapticCue provides playCue,
         LocalAccent provides accent,
         LocalReduceMotion provides settings.reduceMotion
     ) {
@@ -393,31 +416,54 @@ fun DesignCockpitScreen(
                 val dash: @Composable (Modifier, Boolean) -> Unit = { m, compact ->
                     Dash(
                         modifier = m, compact = compact, banner = banner, limit = limit, speed = speed,
-                        speedUnit = if (settings.speedUnitMph) "mph" else "km/h", gear = gearText, rpmRatio = maxOf(rpmRatio, startSweep), overspeed = overspeed,
+                        speedUnit = if (speedDisplay.isAutoMode) "AUTO \u00B7 ${speedDisplay.unitLabel.uppercase()}" else speedDisplay.unitLabel.uppercase(),
+                        roadSignSubLabel = speedDisplay.roadSignSubLabel,
+                        onCycleUnit = {
+                            playCue(HapticCue.SWITCH_CLICK, 0.85f)
+                            val nextMode = nextSpeedUnitMode(settings.speedUnitMode)
+                            onSaveSettings(settings.copy(speedUnitMode = nextMode, speedUnitMph = (nextMode == "MPH")))
+                        },
+                        gear = gearText, rpmRatio = maxOf(rpmRatio, startSweep), overspeed = overspeed,
                         rpmText = "%,d".format(t.engineRpm.roundToInt()), shake = isRedline || overspeed,
                         speedColor = if (overspeed || isRedline) BrakePedalRed else TextBright,
                         showWheel = mode == SteerMode.GYRO, angle = angle, centered = centered, drift = drift,
                         recenterLabel = if (drift) "DRIFT?" else recenterLabel, holdMs = holdMs,
                         onCenter = {
-                            scope.launch {
-                                recenterLabel = "HOLD STEADY"
-                                delay(600L)
-                                onCalibrateClick()
-                                recenterLabel = "CENTERED"
-                                delay(900L)
+                            onCalibrateClick()
+                            recenterJob?.cancel()
+                            recenterJob = scope.launch {
+                                recenterLabel = "ZEROED"
+                                delay(750L)
                                 recenterLabel = "CENTER"
                             }
                         },
+                        isClutchEngaged = isClutchEngaged,
+                        onRegripClutchChange = onRegripClutchChange,
                         air = t.airPressureBar, airWarn = t.isLowAir || t.airPressureBar < 4.5f,
                         fuel = t.fuelPercent, adblue = t.adbluePercent, brakeTemp = brakeTempC.roundToInt(),
-                        routeDistKm = t.routeDistanceKm, routeTimeMin = t.routeTimeMin, speedUnitMph = settings.speedUnitMph,
-                        onPeekChange = { lx -> onLookChange(lx, 0f) }
+                        routeDistKm = t.routeDistanceKm, routeTimeMin = t.routeTimeMin, speedUnitMph = speedDisplay.useMph,
+                        onPeekChange = { lx -> onLookChange(lx, 0f) },
+                        isEv = isEv,
+                        motorPowerKw = t.motorPowerKw,
+                        isRegen = t.isRegenActive,
+                        rangeKm = t.rangeKm,
+                        hasNoAdblue = t.hasNoAdblue
                     )
                 }
                 val retarder: @Composable (Modifier) -> Unit = { m ->
-                    RetarderStepper(retarderLevel, m,
-                        onDown = { localRetarder = (localRetarder - 1).coerceAtLeast(0); pulse(25) },
-                        onUp = { localRetarder = (localRetarder + 1).coerceAtMost(4); pulse(24) })
+                    RetarderStepper(retarderLevel, isEv, m,
+                        onDown = {
+                            val next = (localRetarder - 1).coerceAtLeast(0)
+                            localRetarder = next
+                            playCue(HapticCue.STEP_NOTCH, 0.55f + next * 0.12f)
+                            pulse(25)
+                        },
+                        onUp = {
+                            val next = (localRetarder + 1).coerceAtMost(4)
+                            localRetarder = next
+                            playCue(HapticCue.STEP_NOTCH, 0.55f + next * 0.12f)
+                            pulse(24)
+                        })
                 }
                 val wipers: @Composable (Modifier) -> Unit = { m ->
                     WipersTile(m, t.isWipersActive, ctx, onTap = { pulse(12) }, onOff = { pulse(36) })
@@ -428,8 +474,8 @@ fun DesignCockpitScreen(
                             ts = if (t.isHazard) TS.PULSE else TS.NONE, flashKey = t.isHazard, guarded = settings.hazardNeedsHold, holdMs = holdMs, slideOffCancel = slideOff, onTap = { pulse(3) })
                         DTile("Park", "park", Modifier.weight(1f).fillMaxHeight(), tint = SoftRed,
                             ts = if (parkWarn) TS.PULSE else if (t.isParkBrake) TS.LATCHED else TS.NONE, flashKey = t.isParkBrake, guarded = true, holdMs = holdMs, onTap = { pulse(6) })
-                        DTile("Engine", "engine", Modifier.weight(1f).fillMaxHeight(), tint = ConnectedGreen,
-                            ts = if (t.isEngineRunning) TS.LATCHED else TS.NONE, flashKey = t.isEngineRunning, guarded = true, holdMs = holdMs, onTap = { pulse(1) })
+                        DTile(if (isEv) "Motor" else "Engine", if (isEv) "flash" else "engine", Modifier.weight(1f).fillMaxHeight(), tint = ConnectedGreen,
+                            ts = if (t.isTractionMotorActive) TS.LATCHED else TS.NONE, flashKey = t.isTractionMotorActive, guarded = true, holdMs = holdMs, onTap = { pulse(1) })
                         DTile("Trailer", "trailer", Modifier.weight(1f).fillMaxHeight(),
                             ts = if ((t.safetyFlags and 1) != 0) TS.LATCHED else TS.NONE, flashKey = (t.safetyFlags and 1), guarded = true, holdMs = holdMs, onTap = { pulse(20) })
                         DTile("Diff lock", "lock", Modifier.weight(1f).fillMaxHeight(),
@@ -469,7 +515,7 @@ fun DesignCockpitScreen(
                     Row(m, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         DTile("Slower", "minus", Modifier.weight(1f).fillMaxHeight(), tint = CruiseSkyBlue, slideOffCancel = slideOff, onTap = { pulse(27) })
                         DTile(
-                            if (t.isCruiseActive) "${(t.cruiseSpeedKmh * k).roundToInt()}" else "Cruise", "gauge",
+                            if (t.isCruiseActive) "${speedDisplay.cruise} ${speedDisplay.unitLabel}" else "Cruise", "gauge",
                             Modifier.weight(1.2f).fillMaxHeight(), tint = CruiseSkyBlue, borderTint = CruiseSkyBlue,
                             ts = if (t.isCruiseActive) TS.RIPPLE else TS.NONE, slideOffCancel = slideOff,
                             onSwipeUp = { pulse(28) }, onTap = { pulse(9) }
@@ -675,7 +721,7 @@ fun DesignCockpitScreen(
                                 ch.consume()
                             }
                             if (dyTotal < -20.dp.toPx() || abs(dyTotal) < 10.dp.toPx()) {
-                                buzz(18L, 120)
+                                playCue(HapticCue.SWITCH_CLICK, 0.85f)
                                 showDock = true
                             }
                         }
@@ -694,12 +740,25 @@ fun DesignCockpitScreen(
             val overlayEnter = if (settings.reduceMotion) EnterTransition.None else fadeIn(tween(200, easing = FastOutSlowInEasing)) + scaleIn(tween(200, easing = FastOutSlowInEasing), initialScale = 0.96f)
             val overlayExit = if (settings.reduceMotion) ExitTransition.None else fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.97f)
 
+            val toggleCoachMode: (Boolean) -> Unit = { enableCoach ->
+                onSaveSettings(settings.copy(coachMode = enableCoach))
+            }
+            val updateActiveDockBits: (List<Int>) -> Unit = { newBits ->
+                onSaveSettings(
+                    if (settings.coachMode) settings.copy(coachQuickDockBits = newBits)
+                    else settings.copy(quickDockBits = newBits)
+                )
+            }
+
             AnimatedVisibility(visible = showMore, enter = overlayEnter, exit = overlayExit) {
                 DMorePanel(
                     holdMs = holdMs, slideOffCancel = slideOff,
-                    quickDockBits = settings.quickDockBits,
-                    onUpdateQuickDock = { onSaveSettings(settings.copy(quickDockBits = it)) },
-                    onTrigger = { pulse(it) }, onHoldChange = onButtonStateChange, onDismiss = { showMore = false }
+                    quickDockBits = settings.activeQuickDockBits,
+                    onUpdateQuickDock = updateActiveDockBits,
+                    onTrigger = { pulse(it) }, onHoldChange = onButtonStateChange, onDismiss = { showMore = false },
+                    coachMode = settings.coachMode,
+                    onToggleCoachMode = toggleCoachMode,
+                    isEv = isEv
                 )
             }
             AnimatedVisibility(
@@ -709,23 +768,50 @@ fun DesignCockpitScreen(
             ) {
                 QuickDockOverlay(
                     accent, t, holdMs = holdMs, slideOffCancel = slideOff,
-                    quickDockBits = settings.quickDockBits,
-                    onUpdateQuickDock = { onSaveSettings(settings.copy(quickDockBits = it)) },
+                    quickDockBits = settings.activeQuickDockBits,
+                    onUpdateQuickDock = updateActiveDockBits,
                     sheetModifier = Modifier.animateEnterExit(
                         enter = if (settings.reduceMotion) EnterTransition.None else slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it },
                         exit = if (settings.reduceMotion) ExitTransition.None else slideOutVertically(tween(200)) { it }
                     ),
-                    onTrigger = { pulse(it) }, onHoldChange = onButtonStateChange, onDismiss = { showDock = false }
+                    onTrigger = { pulse(it) }, onHoldChange = onButtonStateChange, onDismiss = { showDock = false },
+                    coachMode = settings.coachMode,
+                    onToggleCoachMode = toggleCoachMode,
+                    onUiCommand = onUiCommand,
+                    isEv = isEv
                 )
             }
             AnimatedVisibility(visible = showData, enter = overlayEnter, exit = overlayExit) {
-                DataOverlay(t, brakeTempC, settings.speedUnitMph, accent, onDismiss = { showData = false })
+                DataOverlay(
+                    telemetry = t,
+                    brakeTempC = brakeTempC,
+                    speedUnitMph = speedDisplay.useMph,
+                    accentColor = accent,
+                    onDismiss = { showData = false },
+                    schedule = tripSchedule,
+                    trail = worldTrail,
+                    coachMode = settings.coachMode,
+                    onToggleCoachMode = toggleCoachMode,
+                    onClearTrail = onClearTrail,
+                    speedUnitMode = settings.speedUnitMode,
+                    onChangeSpeedUnitMode = { modeStr ->
+                        onSaveSettings(settings.copy(speedUnitMode = modeStr, speedUnitMph = (modeStr == "MPH")))
+                    },
+                    isEv = isEv
+                )
             }
             AnimatedVisibility(visible = showTuning, enter = overlayEnter, exit = overlayExit) {
                 DTuningScreen(
                     settings, onSave = onSaveSettings, onDismiss = { showTuning = false },
                     isConnected = isConnected, connectedIp = connectedIp, packetsPerSec = packetsPerSec,
-                    savedManualIp = savedManualIp, onSetManualIp = onSetManualIp
+                    savedManualIp = savedManualIp, onSetManualIp = onSetManualIp,
+                    sensorTierLabel = sensorTierLabel,
+                    postureLabel = postureLabel,
+                    liveAngleDeg = angle,
+                    estimatedBiasDegPerSec = estimatedBiasDegPerSec,
+                    isBiasSampling = isBiasSampling,
+                    onZeroCenterNow = onCalibrateClick,
+                    onSampleBias = onSampleBiasClick
                 )
             }
             AnimatedVisibility(visible = showConn, enter = overlayEnter, exit = overlayExit) {
@@ -750,7 +836,10 @@ fun DesignCockpitScreen(
                         if (usePhoneStream) {
                             onPlayStreamStation(st)
                         } else {
+                            val delta = st.index - ets2StationIdx
                             ets2StationIdx = st.index
+                            if (delta in -12..12 && delta != 0) onStepEts2Radio(delta)
+                            else pulse(if (delta >= 0) 15 else 16)
                         }
                     },
                     onPrev = {
@@ -781,11 +870,25 @@ fun DesignCockpitScreen(
                     onOpenEts2RadioScreen = { pulse(14) },
                     onStreamVolumeChange = onStreamVolumeChange,
                     onRequestSync = onRequestRadioSync,
-                    onDismiss = { showRadio = false }
+                    onDismiss = { showRadio = false },
+                    streamNowPlaying = streamNowPlaying,
+                    onHoldVolume = onButtonStateChange,
+                    onWakeEts2Radio = { onUiCommand(UiNavCommand.RADIO_WAKE) }
                 )
             }
             AnimatedVisibility(visible = showUiNav, enter = overlayEnter, exit = overlayExit) {
-                DUiNavOverlay(accent = accent, onUiCommand = onUiCommand, onDismiss = { showUiNav = false })
+                DUiNavOverlay(
+                    accent = accent,
+                    onUiCommand = onUiCommand,
+                    onDismiss = { showUiNav = false },
+                    coachMode = settings.coachMode,
+                    hasBusJob = (t.busStageCount > 0 || tripSchedule.mode == 2),
+                    isCoachSupportedByGame = tripSchedule.isCoachSupportedByGame,
+                    isClassicUiGame = tripSchedule.isClassicUiGame,
+                    onToggleCoachMode = toggleCoachMode,
+                    onMouseCommand = onMouseCommand,
+                    onQuickBit = { pulse(it) }
+                )
             }
         }
     }
@@ -820,6 +923,7 @@ private fun Modifier.padDrag(
 
 @Composable
 private fun DModeSwitch(mode: SteerMode, accent: Color, barHeight: Dp, compact: Boolean, onChange: (SteerMode) -> Unit) {
+    val playCue = LocalHapticCue.current
     Row(
         modifier = Modifier.height(barHeight).clip(RoundedCornerShape(10.dp)).background(CockpitPanel)
             .border(1.dp, CockpitBorder, RoundedCornerShape(10.dp))
@@ -828,7 +932,10 @@ private fun DModeSwitch(mode: SteerMode, accent: Color, barHeight: Dp, compact: 
             val on = mode == m
             Row(
                 modifier = Modifier.fillMaxHeight().background(if (on) accent else Color.Transparent)
-                    .clickable { onChange(m) }.padding(horizontal = if (compact) 7.dp else 9.dp),
+                    .clickable {
+                        playCue(HapticCue.SWITCH_CLICK, 0.9f)
+                        onChange(m)
+                    }.padding(horizontal = if (compact) 7.dp else 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -842,7 +949,7 @@ private fun DModeSwitch(mode: SteerMode, accent: Color, barHeight: Dp, compact: 
 }
 
 @Composable
-private fun RetarderStepper(level: Int, modifier: Modifier, onDown: () -> Unit, onUp: () -> Unit) {
+private fun RetarderStepper(level: Int, isEv: Boolean, modifier: Modifier, onDown: () -> Unit, onUp: () -> Unit) {
     val accent = LocalAccent.current
     DCard(modifier) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -851,15 +958,20 @@ private fun RetarderStepper(level: Int, modifier: Modifier, onDown: () -> Unit, 
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier.width(btnW).fillMaxHeight().background(CockpitDeep)
-                        .semantics { contentDescription = "Decrease retarder" }.clickable { onDown() },
+                        .semantics { contentDescription = if (isEv) "Decrease regen" else "Decrease retarder" }.clickable { onDown() },
                     Alignment.Center
                 ) { DIcon("down", accent, Modifier.size(18.dp)) }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     DPips(level, pipW = if (narrow) 7.dp else 10.dp)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        if (!narrow) DIcon("pulse", TextMuted, Modifier.size(11.dp), 2f)
+                        if (!narrow) DIcon(if (isEv) "regen" else "pulse", TextMuted, Modifier.size(11.dp), 2f)
                         Text(
-                            if (narrow) "RET" else "RETARDER",
+                            when {
+                                isEv && narrow -> "RGN"
+                                isEv -> "REGEN"
+                                narrow -> "RET"
+                                else -> "RETARDER"
+                            },
                             color = TextMuted, fontSize = if (narrow) 8.5.sp else 9.sp,
                             fontWeight = FontWeight.Medium, letterSpacing = 0.5.sp, maxLines = 1
                         )
@@ -867,7 +979,7 @@ private fun RetarderStepper(level: Int, modifier: Modifier, onDown: () -> Unit, 
                 }
                 Box(
                     Modifier.width(btnW).fillMaxHeight().background(CockpitDeep)
-                        .semantics { contentDescription = "Increase retarder" }.clickable { onUp() },
+                        .semantics { contentDescription = if (isEv) "Increase regen" else "Increase retarder" }.clickable { onUp() },
                     Alignment.Center
                 ) { DIcon("up", accent, Modifier.size(18.dp)) }
             }
@@ -904,7 +1016,23 @@ private fun PadWheel(norm: Float, accent: Color, modifier: Modifier, onSteer: (F
     var anchor by remember { mutableStateOf<Offset?>(null) }
     val scope = rememberCoroutineScope()
     val cur by rememberUpdatedState(onSteer)
-    LaunchedEffect(Unit) { snapshotFlow { anim.value }.collect { cur(slideCurve(it)) } }
+    val playCue = LocalHapticCue.current
+    var centerArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        snapshotFlow { anim.value }.collect { raw ->
+            val shaped = slideCurve(raw)
+            cur(shaped)
+            if (anchor != null) {
+                if (abs(shaped) > 0.08f) centerArmed = true
+                else if (centerArmed && abs(shaped) < 0.03f) {
+                    centerArmed = false
+                    playCue(HapticCue.STEER_CENTER, 0.85f)
+                }
+            } else {
+                centerArmed = false
+            }
+        }
+    }
     DCard(
         modifier = modifier.padDrag(scope, anim) { anchor = it },
         borderColor = if (anchor != null) accent else CockpitBorderStrong
@@ -961,7 +1089,16 @@ private fun Dash(
     centered: Boolean, drift: Boolean, recenterLabel: String, holdMs: Long, onCenter: () -> Unit,
     air: Float, airWarn: Boolean, fuel: Int, adblue: Int, brakeTemp: Int,
     routeDistKm: Int = 0, routeTimeMin: Int = 0, speedUnitMph: Boolean = false,
-    onPeekChange: (Float) -> Unit = {}
+    onPeekChange: (Float) -> Unit = {},
+    roadSignSubLabel: String? = null,
+    onCycleUnit: () -> Unit = {},
+    isClutchEngaged: Boolean = false,
+    onRegripClutchChange: (Boolean) -> Unit = {},
+    isEv: Boolean = false,
+    motorPowerKw: Int = 0,
+    isRegen: Boolean = false,
+    rangeKm: Int = 0,
+    hasNoAdblue: Boolean = false
 ) {
     val blink = LocalBlink.current
     val accent = LocalAccent.current
@@ -1078,19 +1215,27 @@ private fun Dash(
                     } else if (!compact) {
                         Text("SWIPE TO PEEK", color = TextMuted.copy(alpha = 0.7f), fontSize = 9.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.5.sp)
                     }
-                    if (limit > 0) Box(
-                        Modifier.size(28.dp).graphicsLayer { rotationZ = signRot }.clip(CircleShape).border(3.dp, BrakePedalRed, CircleShape), Alignment.Center
-                    ) { Text("$limit", color = TextBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold) }
+                    if (limit > 0) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(
+                            Modifier.size(28.dp).graphicsLayer { rotationZ = signRot }.clip(CircleShape).border(3.dp, BrakePedalRed, CircleShape), Alignment.Center
+                        ) { Text("$limit", color = TextBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold) }
+                        if (roadSignSubLabel != null) {
+                            Text(roadSignSubLabel, color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
             Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                if (showWheel) DWheelCenter(angle, centered, drift, recenterLabel, holdMs, onCenter, Modifier.size(76.dp))
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (showWheel) DWheelCenter(angle, centered, drift, recenterLabel, holdMs, onCenter, Modifier.size(76.dp), isClutchEngaged, onRegripClutchChange)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onCycleUnit).padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
                     Text(
                         "$speedShown", color = speedColor, fontSize = if (compact) 34.sp else 50.sp, fontWeight = FontWeight.Black,
                         lineHeight = if (compact) 34.sp else 50.sp
                     )
-                    Text(speedUnit.uppercase(), color = TextMuted, fontSize = 9.5.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.8.sp)
+                    Text(speedUnit, color = TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
                 }
                 Box(
                     Modifier.size(if (compact) 36.dp else 46.dp)
@@ -1112,10 +1257,15 @@ private fun Dash(
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.End) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             readoutItem("air", "%.1f".format(air), airWarn)
-                            readoutItem("fuel", "$fuel%", fuel <= 15)
+                            readoutItem(if (isEv) "battery" else "fuel", "$fuel%", fuel <= 15)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            readoutItem("drop", "$adblue%", adblue <= 15)
+                            if (isEv || hasNoAdblue) {
+                                val rngShown = if (speedUnitMph) (rangeKm * 0.621371f).roundToInt() else rangeKm
+                                readoutItem("flash", if (rangeKm > 0) "$rngShown $routeUnit" else "--", false)
+                            } else {
+                                readoutItem("drop", "$adblue%", adblue <= 15)
+                            }
                             readoutItem("temp", "$brakeTemp\u00B0", brakeTemp > 350)
                         }
                     }
@@ -1123,21 +1273,38 @@ private fun Dash(
             }
             if (compact) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("RPM", color = TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.8.sp)
-                    DRpmBar(rpmRatio, Modifier.weight(1f))
-                    Text(rpmText, color = speedColor, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                    if (isEv) {
+                        Text(if (isRegen) "REGEN" else "PWR", color = if (isRegen) ConnectedGreen else TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+                        DEvPowerBar(motorPowerKw, isRegen, Modifier.weight(1f))
+                        Text(if (motorPowerKw < 0) "$motorPowerKw kW" else "+$motorPowerKw kW", color = if (isRegen) ConnectedGreen else VolvoIceBlue, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                    } else {
+                        Text("RPM", color = TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.8.sp)
+                        DRpmBar(rpmRatio, Modifier.weight(1f))
+                        Text(rpmText, color = speedColor, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                    }
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("RPM", color = TextMuted, fontSize = 9.5.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.8.sp)
-                        Text(rpmText, color = speedColor, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+                        if (isEv) {
+                            Text(if (isRegen) "REGEN RECOVERY" else "PWR / REGEN", color = if (isRegen) ConnectedGreen else TextMuted, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+                            Text(if (motorPowerKw < 0) "$motorPowerKw kW" else "+$motorPowerKw kW", color = if (isRegen) ConnectedGreen else VolvoIceBlue, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+                        } else {
+                            Text("RPM", color = TextMuted, fontSize = 9.5.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.8.sp)
+                            Text(rpmText, color = speedColor, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+                        }
                     }
-                    DRpmBar(rpmRatio, Modifier.fillMaxWidth())
+                    if (isEv) DEvPowerBar(motorPowerKw, isRegen, Modifier.fillMaxWidth())
+                    else DRpmBar(rpmRatio, Modifier.fillMaxWidth())
                     Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         readoutItem("air", "%.1f".format(air), airWarn)
-                        readoutItem("fuel", "$fuel%", fuel <= 15)
-                        readoutItem("drop", "$adblue%", adblue <= 15)
+                        readoutItem(if (isEv) "battery" else "fuel", "$fuel%", fuel <= 15)
+                        if (isEv || hasNoAdblue) {
+                            val rngShown = if (speedUnitMph) (rangeKm * 0.621371f).roundToInt() else rangeKm
+                            readoutItem("flash", if (rangeKm > 0) "$rngShown $routeUnit" else "--", false)
+                        } else {
+                            readoutItem("drop", "$adblue%", adblue <= 15)
+                        }
                         readoutItem("temp", "$brakeTemp\u00B0", brakeTemp > 350)
                     }
                 }

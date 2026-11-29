@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.sqrt
 
 data class TruckTelemetryV2(
     val speedKmh: Float = 0f,
@@ -32,8 +33,8 @@ data class TruckTelemetryV2(
     val forwardGears: Int = 12,
     val fuelPercent: Int = 100,
     val adbluePercent: Int = 100,
-    val speedLimitKmh: Int = 0,
-    val cruiseSpeedKmh: Int = 0,
+    val speedLimitKmh: Float = 0f,
+    val cruiseSpeedKmh: Float = 0f,
     val truckDamagePct: Int = 0,
     val retarderLevel: Int = 0,
     val accDistanceLevel: Int = 0,
@@ -46,7 +47,17 @@ data class TruckTelemetryV2(
     val roundTripPingMs: Int = 0,
     val oilTempC: Int = 0,
     val waterTempC: Int = 0,
-    val batteryVolts: Float = 0f
+    val batteryVolts: Float = 0f,
+    val worldX: Float = 0f,
+    val worldZ: Float = 0f,
+    val headingDeg: Float = 0f,
+    val gameTimeMin: Int = 0,
+    val passengerSatisfactionPct: Int = 255, // 0..100, 255 = inactive
+    val busStageCurrent: Int = 0,
+    val busStageCount: Int = 0,
+    val evFlags: Int = 0,
+    val motorPowerKw: Int = 0,
+    val rangeKm: Int = 0
 ) {
     val isLeftBlinker: Boolean get() = (dashboardFlags and (1 shl 0)) != 0
     val isRightBlinker: Boolean get() = (dashboardFlags and (1 shl 1)) != 0
@@ -71,6 +82,13 @@ data class TruckTelemetryV2(
     val isCollisionWarning: Boolean get() = (safetyFlags and (1 shl 3)) != 0
     val isLkaActive: Boolean get() = (safetyFlags and (1 shl 4)) != 0
     val isParkLights: Boolean get() = (safetyFlags and (1 shl 6)) != 0
+    val isEts2UseMph: Boolean get() = (safetyFlags and (1 shl 7)) != 0
+
+    val isEvPowertrainDetected: Boolean get() = (evFlags and CockpitProtocol.EV_FLAG_POWERTRAIN_BEV) != 0
+    val isRegenActive: Boolean get() = (evFlags and CockpitProtocol.EV_FLAG_REGEN_ACTIVE) != 0
+    val hasNoAdblue: Boolean get() = adbluePercent == 255 || (evFlags and CockpitProtocol.EV_FLAG_ADBLUE_NONE) != 0
+    val isTractionMotorActive: Boolean get() = (evFlags and CockpitProtocol.EV_FLAG_MOTOR_ACTIVE) != 0 || isEngineRunning
+    val isScsLowEnergyWarn: Boolean get() = (evFlags and CockpitProtocol.EV_FLAG_FUEL_LOW_SCS) != 0 || fuelPercent in 1..15
 }
 
 data class DecodedTelemetryFrame(
@@ -89,6 +107,40 @@ data class RadioStation(
     val url: String
 )
 
+data class StopScheduleEntry(
+    val index: Int,
+    val name: String,
+    val plannedArrivalMin: Int,
+    val actualArrivalMin: Int,
+    val plannedDepartureMin: Int,
+    val actualDepartureMin: Int,
+    val enteringPassengers: Int,
+    val leavingPassengers: Int,
+    val stopType: String
+)
+
+data class TripSchedule(
+    val mode: Int = 0, // 0 = none, 1 = job, 2 = bus
+    val currentStop: Int = 0,
+    val flags: Int = 0,
+    val totalPassengers: Int = 0,
+    val sourceCity: String = "",
+    val destCity: String = "",
+    val deliveryDeadlineMin: Int = 0,
+    val market: String = "",
+    val stops: List<StopScheduleEntry> = emptyList()
+) {
+    val isVersionCapsKnown: Boolean get() = (flags and CockpitProtocol.SCHEDULE_FLAG_CAPS_KNOWN) != 0
+    val isCoachSupportedByGame: Boolean get() = !isVersionCapsKnown || (flags and CockpitProtocol.SCHEDULE_FLAG_COACH_SUPPORTED) != 0
+    val isClassicUiGame: Boolean get() = isVersionCapsKnown && (flags and CockpitProtocol.SCHEDULE_FLAG_CLASSIC_UI) != 0
+    val isEvPowertrain: Boolean get() = (flags and CockpitProtocol.SCHEDULE_FLAG_EV_POWERTRAIN) != 0
+}
+
+data class TrailPoint(
+    val x: Float,
+    val z: Float
+)
+
 object UiNavCommand {
     const val NONE: Byte = 0
     const val UP: Byte = 1
@@ -103,29 +155,57 @@ object UiNavCommand {
     const val DELIVERY_OPT_3: Byte = 10
     const val DELIVERY_CONFIRM: Byte = 11
     const val RADIO_LIST_REQ: Byte = 12
+    const val COACH_DRIVE: Byte = 13
+    const val RADIO_WAKE: Byte = 14
+    const val SCHEDULE_REQ: Byte = 15
+}
+
+object MouseActions {
+    const val LEFT_CLICK = 1 shl 0
+    const val RIGHT_CLICK = 1 shl 1
+    const val WHEEL_UP = 1 shl 2
+    const val WHEEL_DOWN = 1 shl 3
 }
 
 object CockpitProtocol {
     const val MAGIC: Short = 0x4532
     const val MAGIC_UI_CMD: Short = 0x4533
     const val MAGIC_RADIO_ROW: Short = 0x4534
-    const val VERSION: Byte = 3
+    const val MAGIC_MOUSE: Short = 0x4535
+    const val MAGIC_SCHEDULE: Short = 0x4536
+    const val VERSION: Byte = 4
+    const val VERSION_V3: Byte = 3
     const val PORT_CONTROL = 5005
     const val PORT_BEACON = 5006
-    const val UPLINK_SIZE = 29
-    const val DOWNLINK_SIZE = 47
+    const val UPLINK_SIZE = 37
+    const val DOWNLINK_SIZE = 76
+    const val DOWNLINK_SIZE_V4_70 = 70
+    const val DOWNLINK_SIZE_V4_BASE = 66
+    const val DOWNLINK_SIZE_V3 = 47
     const val UI_CMD_SIZE = 5
+    const val MOUSE_CMD_SIZE = 6
     const val RADIO_HEADER_SIZE = 11
+    const val SCHEDULE_HEADER_SIZE = 11
+    const val SCHEDULE_FLAG_CAPS_KNOWN = 1 shl 0
+    const val SCHEDULE_FLAG_COACH_SUPPORTED = 1 shl 1
+    const val SCHEDULE_FLAG_CLASSIC_UI = 1 shl 2
+    const val SCHEDULE_FLAG_EV_POWERTRAIN = 1 shl 3
 
-    fun computeXor(buf: ByteArray, dataLen: Int): Byte {
+    const val EV_FLAG_POWERTRAIN_BEV = 1 shl 0
+    const val EV_FLAG_REGEN_ACTIVE = 1 shl 1
+    const val EV_FLAG_ADBLUE_NONE = 1 shl 2
+    const val EV_FLAG_MOTOR_ACTIVE = 1 shl 3
+    const val EV_FLAG_FUEL_LOW_SCS = 1 shl 4
+
+    fun computeXor(buf: ByteArray, dataLen: Int, offset: Int = 0): Byte {
         var cs = 0
-        for (i in 0 until dataLen) cs = cs xor (buf[i].toInt() and 0xFF)
+        for (i in 0 until dataLen) cs = cs xor (buf[offset + i].toInt() and 0xFF)
         return cs.toByte()
     }
 
-    fun verifyXor(buf: ByteArray, totalLen: Int): Boolean {
-        if (totalLen < 2 || buf.size < totalLen) return false
-        return computeXor(buf, totalLen - 1) == buf[totalLen - 1]
+    fun verifyXor(buf: ByteArray, totalLen: Int, offset: Int = 0): Boolean {
+        if (totalLen < 2 || offset < 0 || buf.size - offset < totalLen) return false
+        return computeXor(buf, totalLen - 1, offset) == buf[offset + totalLen - 1]
     }
 
     fun packControlPacket(
@@ -134,6 +214,7 @@ object CockpitProtocol {
         sequenceId: Int,
         clientTimestampMs: Int,
         buttonMask: Long,
+        buttonMaskHi: Long = 0L,
         steering: Float,
         throttle: Float,
         brake: Float,
@@ -148,6 +229,7 @@ object CockpitProtocol {
         bb.putShort((sequenceId and 0xFFFF).toShort())
         bb.putShort((clientTimestampMs and 0xFFFF).toShort())
         bb.putLong(buttonMask)
+        bb.putLong(buttonMaskHi)
         bb.putShort((steering.coerceIn(-1f, 1f) * 32767f).toInt().toShort())
         bb.putShort((throttle.coerceIn(0f, 1f) * 65535f).toInt().toShort())
         bb.putShort((brake.coerceIn(0f, 1f) * 65535f).toInt().toShort())
@@ -157,12 +239,22 @@ object CockpitProtocol {
         bb.put(computeXor(out, UPLINK_SIZE - 1))
     }
 
-    fun decodeTelemetryPacket(buf: ByteArray, len: Int, nowElapsedMs: Long): DecodedTelemetryFrame? {
-        if (len != DOWNLINK_SIZE || buf.size < DOWNLINK_SIZE) return null
-        val bb = ByteBuffer.wrap(buf, 0, DOWNLINK_SIZE).order(ByteOrder.LITTLE_ENDIAN)
+    fun decodeTelemetryPacket(buf: ByteArray, len: Int, nowElapsedMs: Long, offset: Int = 0): DecodedTelemetryFrame? {
+        if (len != DOWNLINK_SIZE && len != DOWNLINK_SIZE_V4_70 && len != DOWNLINK_SIZE_V4_BASE && len != DOWNLINK_SIZE_V3) return null
+        if (offset < 0 || buf.size - offset < len) return null
+        val bb = ByteBuffer.wrap(buf, offset, len).order(ByteOrder.LITTLE_ENDIAN)
         val magic = bb.short
         val ver = bb.get()
-        if (magic != MAGIC || ver != VERSION || !verifyXor(buf, DOWNLINK_SIZE)) return null
+        val expectedLen = when (ver) {
+            VERSION -> when (len) {
+                DOWNLINK_SIZE_V4_BASE -> DOWNLINK_SIZE_V4_BASE
+                DOWNLINK_SIZE_V4_70 -> DOWNLINK_SIZE_V4_70
+                else -> DOWNLINK_SIZE
+            }
+            VERSION_V3 -> DOWNLINK_SIZE_V3
+            else -> return null
+        }
+        if (magic != MAGIC || len != expectedLen || !verifyXor(buf, expectedLen, offset)) return null
 
         val safety = bb.get().toInt() and 0xFF
         val speed = bb.float
@@ -173,8 +265,8 @@ object CockpitProtocol {
         val fwdGears = bb.get().toInt() and 0xFF
         val fuel = bb.get().toInt() and 0xFF
         val adblue = bb.get().toInt() and 0xFF
-        val limit = bb.get().toInt() and 0xFF
-        val cruise = bb.get().toInt() and 0xFF
+        val limitLegacy = (bb.get().toInt() and 0xFF).toFloat()
+        val cruiseLegacy = (bb.get().toInt() and 0xFF).toFloat()
         val damage = bb.get().toInt() and 0xFF
         val retarder = bb.get().toInt() and 0xFF
         val accDist = bb.get().toInt() and 0xFF
@@ -190,6 +282,40 @@ object CockpitProtocol {
         val waterTempC = bb.short.toInt()
         val batteryVolts = (bb.get().toInt() and 0xFF) / 10f
 
+        var worldX = 0f
+        var worldZ = 0f
+        var headingDeg = 0f
+        var gameTimeMin = 0
+        var paxSat = 255
+        var stageCur = 0
+        var stageCnt = 0
+        var limitExact = limitLegacy
+        var cruiseExact = cruiseLegacy
+        var evFlags = 0
+        var motorPowerKw = 0
+        var rangeKm = 0
+        if (ver == VERSION) {
+            worldX = bb.float
+            worldZ = bb.float
+            headingDeg = bb.float
+            gameTimeMin = bb.int
+            paxSat = bb.get().toInt() and 0xFF
+            stageCur = bb.get().toInt() and 0xFF
+            stageCnt = bb.get().toInt() and 0xFF
+            if (expectedLen >= DOWNLINK_SIZE_V4_70) {
+                val cruise10 = bb.short.toInt() and 0xFFFF
+                val limit10 = bb.short.toInt() and 0xFFFF
+                cruiseExact = cruise10 / 10f
+                limitExact = limit10 / 10f
+            }
+            if (expectedLen >= DOWNLINK_SIZE) {
+                evFlags = bb.get().toInt() and 0xFF
+                motorPowerKw = bb.short.toInt()
+                rangeKm = bb.short.toInt() and 0xFFFF
+                bb.get() // reservedEv
+            }
+        }
+
         val now16 = (nowElapsedMs and 0xFFFFL).toInt()
         val rtt = (now16 - echoTs) and 0xFFFF
 
@@ -198,13 +324,18 @@ object CockpitProtocol {
                 speedKmh = speed, engineRpm = rpm, maxRpm = maxRpm,
                 airPressureBar = air, gear = gear, forwardGears = fwdGears,
                 fuelPercent = fuel, adbluePercent = adblue,
-                speedLimitKmh = limit, cruiseSpeedKmh = cruise,
+                speedLimitKmh = limitExact, cruiseSpeedKmh = cruiseExact,
                 truckDamagePct = damage, retarderLevel = retarder,
                 accDistanceLevel = accDist, lateralG = latG, longitudinalG = longG,
                 dashboardFlags = dashFlags, safetyFlags = safety,
                 routeDistanceKm = distKm, routeTimeMin = timeMin,
                 roundTripPingMs = rtt.coerceIn(0, 999),
-                oilTempC = oilTempC, waterTempC = waterTempC, batteryVolts = batteryVolts
+                oilTempC = oilTempC, waterTempC = waterTempC, batteryVolts = batteryVolts,
+                worldX = worldX, worldZ = worldZ, headingDeg = headingDeg,
+                gameTimeMin = gameTimeMin,
+                passengerSatisfactionPct = paxSat,
+                busStageCurrent = stageCur, busStageCount = stageCnt,
+                evFlags = evFlags, motorPowerKw = motorPowerKw, rangeKm = rangeKm
             ),
             rumbleLarge = rLarge,
             rumbleSmall = rSmall
@@ -221,9 +352,20 @@ object CockpitProtocol {
         return out
     }
 
-    fun decodeRadioRow(buf: ByteArray, len: Int): Pair<Int, RadioStation>? {
-        if (len < RADIO_HEADER_SIZE + 1 || buf.size < len) return null
-        val bb = ByteBuffer.wrap(buf, 0, RADIO_HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN)
+    fun packMouseCommand(dx: Int, dy: Int, actions: Int = 0): ByteArray {
+        val out = ByteArray(MOUSE_CMD_SIZE)
+        val bb = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        bb.putShort(MAGIC_MOUSE)
+        bb.put(dx.coerceIn(-127, 127).toByte())
+        bb.put(dy.coerceIn(-127, 127).toByte())
+        bb.put((actions and 0xFF).toByte())
+        out[5] = computeXor(out, 5)
+        return out
+    }
+
+    fun decodeRadioRow(buf: ByteArray, len: Int, offset: Int = 0): Pair<Int, RadioStation>? {
+        if (len < RADIO_HEADER_SIZE + 1 || offset < 0 || buf.size - offset < len) return null
+        val bb = ByteBuffer.wrap(buf, offset, RADIO_HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN)
         val magic = bb.short
         if (magic != MAGIC_RADIO_ROW) return null
         val index = bb.short.toInt() and 0xFFFF
@@ -232,9 +374,9 @@ object CockpitProtocol {
         val bitrate = bb.short.toInt() and 0xFFFF
         val payloadLen = bb.short.toInt() and 0xFFFF
         val expectedLen = RADIO_HEADER_SIZE + payloadLen + 1
-        if (len != expectedLen || payloadLen > 512 || !verifyXor(buf, expectedLen)) return null
+        if (len != expectedLen || payloadLen > 512 || !verifyXor(buf, expectedLen, offset)) return null
 
-        val raw = String(buf, RADIO_HEADER_SIZE, payloadLen, Charsets.UTF_8)
+        val raw = String(buf, offset + RADIO_HEADER_SIZE, payloadLen, Charsets.UTF_8)
         val parts = raw.split('\t', limit = 4)
         if (parts.size < 4) return null
         return total to RadioStation(
@@ -247,6 +389,52 @@ object CockpitProtocol {
             url = parts[3]
         )
     }
+
+    fun decodeTripSchedule(buf: ByteArray, len: Int, offset: Int = 0): TripSchedule? {
+        if (len < SCHEDULE_HEADER_SIZE + 1 || offset < 0 || buf.size - offset < len) return null
+        val bb = ByteBuffer.wrap(buf, offset, SCHEDULE_HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN)
+        val magic = bb.short
+        if (magic != MAGIC_SCHEDULE) return null
+        val mode = bb.get().toInt() and 0xFF
+        val stopCount = bb.get().toInt() and 0xFF
+        val currentStop = bb.get().toInt() and 0xFF
+        val schedFlags = bb.short.toInt() and 0xFFFF
+        val totalPax = bb.short.toInt() and 0xFFFF
+        val payloadLen = bb.short.toInt() and 0xFFFF
+        val expectedLen = SCHEDULE_HEADER_SIZE + payloadLen + 1
+        if (len != expectedLen || payloadLen > 768 || !verifyXor(buf, expectedLen, offset)) return null
+
+        val raw = if (payloadLen > 0) String(buf, offset + SCHEDULE_HEADER_SIZE, payloadLen, Charsets.UTF_8) else ""
+        val lines = if (raw.isEmpty()) emptyList() else raw.split('\n')
+        val headerFields = lines.firstOrNull()?.split('\t') ?: emptyList()
+        val stops = lines.drop(1).take(stopCount.coerceAtLeast(0)).mapNotNull { line ->
+            val cols = line.split('\t')
+            if (cols.size < 9) return@mapNotNull null
+            StopScheduleEntry(
+                index = cols[0].toIntOrNull() ?: 0,
+                name = cols[1],
+                plannedArrivalMin = cols[2].toIntOrNull() ?: 0,
+                actualArrivalMin = cols[3].toIntOrNull() ?: 0,
+                plannedDepartureMin = cols[4].toIntOrNull() ?: 0,
+                actualDepartureMin = cols[5].toIntOrNull() ?: 0,
+                enteringPassengers = cols[6].toIntOrNull() ?: 0,
+                leavingPassengers = cols[7].toIntOrNull() ?: 0,
+                stopType = cols[8]
+            )
+        }
+
+        return TripSchedule(
+            mode = mode,
+            currentStop = currentStop,
+            flags = schedFlags,
+            totalPassengers = totalPax,
+            sourceCity = headerFields.getOrNull(0) ?: "",
+            destCity = headerFields.getOrNull(1) ?: "",
+            deliveryDeadlineMin = headerFields.getOrNull(2)?.toIntOrNull() ?: 0,
+            market = headerFields.getOrNull(3) ?: "",
+            stops = stops
+        )
+    }
 }
 
 class UdpCockpitClient(
@@ -254,7 +442,9 @@ class UdpCockpitClient(
     private val onTelemetryUpdate: (TruckTelemetryV2) -> Unit,
     private val onHapticPulse: (large: Int, small: Int) -> Unit,
     private val onConnectionState: (connected: Boolean, hostIp: String, pps: Int) -> Unit,
-    private val onRadioStations: (List<RadioStation>) -> Unit = {}
+    private val onRadioStations: (List<RadioStation>) -> Unit = {},
+    private val onTripSchedule: (TripSchedule) -> Unit = {},
+    private val onTrailUpdate: (List<TrailPoint>) -> Unit = {}
 ) {
     companion object {
         const val MAGIC: Short = CockpitProtocol.MAGIC
@@ -273,12 +463,17 @@ class UdpCockpitClient(
     private val targetHost = AtomicReference<InetAddress?>(null)
     private val lastTelemetryRxMs = AtomicLong(0L)
 
-    private val heldButtons = AtomicLong(0L)
+    private val heldButtonsLo = AtomicLong(0L)
+    private val heldButtonsHi = AtomicLong(0L)
     private val pulseExpiryMap = ConcurrentHashMap<Int, Long>()
     private val pendingUiCmds = ConcurrentLinkedQueue<ByteArray>()
     private val radioMap = ConcurrentHashMap<Int, RadioStation>()
     private val radioTotal = AtomicInteger(0)
     @Volatile private var lastRadioNotifyMs = 0L
+
+    private val trailLock = Any()
+    private val trailBuffer = ArrayDeque<TrailPoint>(2000)
+    @Volatile private var lastTrailEmitMs = 0L
 
     @Volatile var steeringProvider: () -> Float = { 0f }
     @Volatile var throttle: Float = 0f
@@ -296,6 +491,7 @@ class UdpCockpitClient(
     private var tcpRxThread: Thread? = null
     private var beaconThread: Thread? = null
     private val activeTcpSocket = AtomicReference<Socket?>(null)
+    private val udpSocketRef = AtomicReference<DatagramSocket?>(null)
 
     init {
         val savedIp = prefs.getString("last_pc_ip", null)
@@ -340,28 +536,60 @@ class UdpCockpitClient(
     }
 
     fun setButtonHeld(bitIndex: Int, pressed: Boolean) {
-        if (bitIndex !in 0..63) return
-        val mask = 1L shl bitIndex
-        while (true) {
-            val cur = heldButtons.get()
-            val next = if (pressed) (cur or mask) else (cur and mask.inv())
-            if (heldButtons.compareAndSet(cur, next)) break
+        if (bitIndex !in 0..127) return
+        if (bitIndex < 64) {
+            val mask = 1L shl bitIndex
+            while (true) {
+                val cur = heldButtonsLo.get()
+                val next = if (pressed) (cur or mask) else (cur and mask.inv())
+                if (heldButtonsLo.compareAndSet(cur, next)) break
+            }
+        } else {
+            val mask = 1L shl (bitIndex - 64)
+            while (true) {
+                val cur = heldButtonsHi.get()
+                val next = if (pressed) (cur or mask) else (cur and mask.inv())
+                if (heldButtonsHi.compareAndSet(cur, next)) break
+            }
         }
     }
 
     fun triggerPulse(bitIndex: Int, durationMs: Long = 150L) {
-        if (bitIndex !in 0..63) return
+        if (bitIndex !in 0..127) return
         pulseExpiryMap[bitIndex] = SystemClock.elapsedRealtime() + durationMs
     }
 
+    private fun enqueueUiPacket(pkt: ByteArray) {
+        if (!running.get() || targetHost.get() == null) return
+        while (pendingUiCmds.size >= 32) {
+            pendingUiCmds.poll() ?: break
+        }
+        pendingUiCmds.offer(pkt)
+    }
+
     fun sendUiCommand(cmd: Byte, arg: Byte = 0) {
-        pendingUiCmds.offer(CockpitProtocol.packUiCommand(cmd, arg))
+        enqueueUiPacket(CockpitProtocol.packUiCommand(cmd, arg))
+    }
+
+    fun sendMouseCommand(dx: Int, dy: Int, actions: Int = 0) {
+        enqueueUiPacket(CockpitProtocol.packMouseCommand(dx, dy, actions))
     }
 
     fun requestRadioList() {
         radioMap.clear()
         radioTotal.set(0)
         sendUiCommand(UiNavCommand.RADIO_LIST_REQ)
+    }
+
+    fun requestSchedule() {
+        sendUiCommand(UiNavCommand.SCHEDULE_REQ)
+    }
+
+    fun clearTrail() {
+        synchronized(trailLock) {
+            trailBuffer.clear()
+        }
+        onTrailUpdate(emptyList())
     }
 
     private fun handleRadioRow(total: Int, station: RadioStation) {
@@ -390,6 +618,7 @@ class UdpCockpitClient(
             reuseAddress = true
             broadcast = true
         }
+        udpSocketRef.set(socket)
 
         beaconThread = Thread({
             var bSock: DatagramSocket? = null
@@ -424,7 +653,7 @@ class UdpCockpitClient(
         }, "CockpitBeaconThread").apply { start() }
 
         rxThread = Thread({
-            val buf = ByteArray(1024)
+            val buf = ByteArray(1536)
             val pkt = DatagramPacket(buf, buf.size)
 
             while (running.get()) {
@@ -432,21 +661,27 @@ class UdpCockpitClient(
                     socket.receive(pkt)
                     if (pkt.length < 2) continue
                     val magic = ((buf[0].toInt() and 0xFF) or ((buf[1].toInt() and 0xFF) shl 8)).toShort()
-                    if (magic == CockpitProtocol.MAGIC) {
-                        val decoded = CockpitProtocol.decodeTelemetryPacket(buf, pkt.length, SystemClock.elapsedRealtime())
-                        if (decoded != null) {
-                            lastTelemetryRxMs.set(SystemClock.elapsedRealtime())
-                            val prev = targetHost.getAndSet(pkt.address)
-                            if (prev?.hostAddress != pkt.address.hostAddress) {
-                                pkt.address.hostAddress?.let {
-                                    prefs.edit().putString("last_pc_ip", it).apply()
+                    when (magic) {
+                        CockpitProtocol.MAGIC -> {
+                            val decoded = CockpitProtocol.decodeTelemetryPacket(buf, pkt.length, SystemClock.elapsedRealtime())
+                            if (decoded != null) {
+                                markTelemetryAlive()
+                                val prev = targetHost.getAndSet(pkt.address)
+                                if (prev?.hostAddress != pkt.address.hostAddress) {
+                                    pkt.address.hostAddress?.let {
+                                        prefs.edit().putString("last_pc_ip", it).apply()
+                                    }
                                 }
+                                dispatchDecodedFrame(decoded)
                             }
-                            dispatchDecodedFrame(decoded)
                         }
-                    } else if (magic == CockpitProtocol.MAGIC_RADIO_ROW) {
-                        CockpitProtocol.decodeRadioRow(buf, pkt.length)?.let { (total, st) ->
-                            handleRadioRow(total, st)
+                        CockpitProtocol.MAGIC_RADIO_ROW -> {
+                            CockpitProtocol.decodeRadioRow(buf, pkt.length)?.let { (total, st) ->
+                                handleRadioRow(total, st)
+                            }
+                        }
+                        CockpitProtocol.MAGIC_SCHEDULE -> {
+                            CockpitProtocol.decodeTripSchedule(buf, pkt.length)?.let(onTripSchedule)
                         }
                     }
                 } catch (_: SocketTimeoutException) {
@@ -455,7 +690,7 @@ class UdpCockpitClient(
         }, "CockpitRxThread").apply { start() }
 
         tcpRxThread = Thread({
-            val streamBuf = ByteArray(2048)
+            val streamBuf = ByteArray(4096)
             var streamLen = 0
             while (running.get()) {
                 val tcp = activeTcpSocket.get()
@@ -474,20 +709,41 @@ class UdpCockpitClient(
                     }
                     streamLen += r
                     var cursor = 0
-                    while (cursor + 2 <= streamLen) {
+                    while (cursor + 3 <= streamLen) {
                         val magic = ((streamBuf[cursor].toInt() and 0xFF) or ((streamBuf[cursor + 1].toInt() and 0xFF) shl 8)).toShort()
                         if (magic == CockpitProtocol.MAGIC) {
-                            if (cursor + CockpitProtocol.DOWNLINK_SIZE > streamLen) break
-                            val slice = streamBuf.copyOfRange(cursor, cursor + CockpitProtocol.DOWNLINK_SIZE)
-                            val decoded = CockpitProtocol.decodeTelemetryPacket(
-                                slice, CockpitProtocol.DOWNLINK_SIZE, SystemClock.elapsedRealtime()
-                            )
-                            if (decoded != null) {
-                                lastTelemetryRxMs.set(SystemClock.elapsedRealtime())
-                                dispatchDecodedFrame(decoded)
-                                cursor += CockpitProtocol.DOWNLINK_SIZE
-                            } else {
+                            val ver = streamBuf[cursor + 2]
+                            val pktSize = when {
+                                ver == CockpitProtocol.VERSION_V3 -> {
+                                    if (cursor + CockpitProtocol.DOWNLINK_SIZE_V3 > streamLen) -1
+                                    else CockpitProtocol.DOWNLINK_SIZE_V3
+                                }
+                                cursor + CockpitProtocol.DOWNLINK_SIZE <= streamLen &&
+                                    CockpitProtocol.verifyXor(streamBuf, CockpitProtocol.DOWNLINK_SIZE, cursor) ->
+                                    CockpitProtocol.DOWNLINK_SIZE
+                                cursor + CockpitProtocol.DOWNLINK_SIZE_V4_70 <= streamLen &&
+                                    CockpitProtocol.verifyXor(streamBuf, CockpitProtocol.DOWNLINK_SIZE_V4_70, cursor) ->
+                                    CockpitProtocol.DOWNLINK_SIZE_V4_70
+                                cursor + CockpitProtocol.DOWNLINK_SIZE_V4_BASE <= streamLen &&
+                                    CockpitProtocol.verifyXor(streamBuf, CockpitProtocol.DOWNLINK_SIZE_V4_BASE, cursor) ->
+                                    CockpitProtocol.DOWNLINK_SIZE_V4_BASE
+                                streamLen - cursor < CockpitProtocol.DOWNLINK_SIZE -> -1
+                                else -> 0
+                            }
+                            if (pktSize < 0) break
+                            if (pktSize == 0) {
                                 cursor++
+                            } else {
+                                val decoded = CockpitProtocol.decodeTelemetryPacket(
+                                    streamBuf, pktSize, SystemClock.elapsedRealtime(), cursor
+                                )
+                                if (decoded != null) {
+                                    markTelemetryAlive()
+                                    dispatchDecodedFrame(decoded)
+                                    cursor += pktSize
+                                } else {
+                                    cursor++
+                                }
                             }
                         } else if (magic == CockpitProtocol.MAGIC_RADIO_ROW) {
                             if (cursor + CockpitProtocol.RADIO_HEADER_SIZE > streamLen) break
@@ -495,10 +751,22 @@ class UdpCockpitClient(
                             if (plen > 512) { cursor++; continue }
                             val expected = CockpitProtocol.RADIO_HEADER_SIZE + plen + 1
                             if (cursor + expected > streamLen) break
-                            val slice = streamBuf.copyOfRange(cursor, cursor + expected)
-                            val row = CockpitProtocol.decodeRadioRow(slice, expected)
+                            val row = CockpitProtocol.decodeRadioRow(streamBuf, expected, cursor)
                             if (row != null) {
                                 handleRadioRow(row.first, row.second)
+                                cursor += expected
+                            } else {
+                                cursor++
+                            }
+                        } else if (magic == CockpitProtocol.MAGIC_SCHEDULE) {
+                            if (cursor + CockpitProtocol.SCHEDULE_HEADER_SIZE > streamLen) break
+                            val plen = (streamBuf[cursor + 9].toInt() and 0xFF) or ((streamBuf[cursor + 10].toInt() and 0xFF) shl 8)
+                            if (plen > 768) { cursor++; continue }
+                            val expected = CockpitProtocol.SCHEDULE_HEADER_SIZE + plen + 1
+                            if (cursor + expected > streamLen) break
+                            val sched = CockpitProtocol.decodeTripSchedule(streamBuf, expected, cursor)
+                            if (sched != null) {
+                                onTripSchedule(sched)
                                 cursor += expected
                             } else {
                                 cursor++
@@ -544,12 +812,17 @@ class UdpCockpitClient(
                     hostStableSinceMs = loopStart
                 }
 
-                var effectiveMask = heldButtons.get()
+                var maskLo = heldButtonsLo.get()
+                var maskHi = heldButtonsHi.get()
                 val iter = pulseExpiryMap.entries.iterator()
                 while (iter.hasNext()) {
                     val entry = iter.next()
-                    if (loopStart < entry.value) effectiveMask = effectiveMask or (1L shl entry.key)
-                    else iter.remove()
+                    if (loopStart < entry.value) {
+                        if (entry.key < 64) maskLo = maskLo or (1L shl entry.key)
+                        else maskHi = maskHi or (1L shl (entry.key - 64))
+                    } else {
+                        iter.remove()
+                    }
                 }
 
                 val rawGas = throttle.coerceIn(0f, 1f)
@@ -569,7 +842,8 @@ class UdpCockpitClient(
                     flags = uplinkFlags,
                     sequenceId = seq++,
                     clientTimestampMs = (loopStart and 0xFFFFL).toInt(),
-                    buttonMask = effectiveMask,
+                    buttonMask = maskLo,
+                    buttonMaskHi = maskHi,
                     steering = steeringProvider(),
                     throttle = smoothedThrottle,
                     brake = smoothedBrake,
@@ -630,7 +904,6 @@ class UdpCockpitClient(
                         } catch (_: Exception) {}
                     }
 
-                    // Targeted interface broadcast probes every 1.2s when not yet receiving telemetry
                     if (!telemetryAlive && (loopStart - lastProbeMs) > 1200L) {
                         lastProbeMs = loopStart
                         for (candidate in getDiscoveryCandidates()) {
@@ -660,11 +933,47 @@ class UdpCockpitClient(
         }, "CockpitTxThread").apply { start() }
     }
 
+    private fun markTelemetryAlive() {
+        val now = SystemClock.elapsedRealtime()
+        val prev = lastTelemetryRxMs.getAndSet(now)
+        if (prev == 0L || (now - prev) > 2500L) {
+            if (radioMap.isEmpty()) sendUiCommand(UiNavCommand.RADIO_LIST_REQ)
+            sendUiCommand(UiNavCommand.SCHEDULE_REQ)
+        }
+    }
+
     private fun dispatchDecodedFrame(decoded: DecodedTelemetryFrame) {
-        onTelemetryUpdate(decoded.telemetry)
         val t = decoded.telemetry
+        onTelemetryUpdate(t)
+        recordTrailIfNeeded(t.worldX, t.worldZ)
         val coachJerkAlert = if (coachSmoothMode && (abs(t.lateralG) > 0.25f || abs(t.longitudinalG) > 0.30f)) 140 else 0
         onHapticPulse(max(decoded.rumbleLarge, coachJerkAlert), decoded.rumbleSmall)
+    }
+
+    private fun recordTrailIfNeeded(wx: Float, wz: Float) {
+        if (wx == 0f && wz == 0f) return
+        val snapshot: List<TrailPoint>? = synchronized(trailLock) {
+            val last = trailBuffer.lastOrNull()
+            val shouldAdd = if (last == null) {
+                true
+            } else {
+                val dx = wx - last.x
+                val dz = wz - last.z
+                sqrt(dx * dx + dz * dz) >= 25f
+            }
+            if (shouldAdd) {
+                if (trailBuffer.size >= 2000) trailBuffer.removeFirst()
+                trailBuffer.addLast(TrailPoint(wx, wz))
+            }
+            val now = SystemClock.elapsedRealtime()
+            if (shouldAdd && (trailBuffer.size == 1 || (now - lastTrailEmitMs) > 500L)) {
+                lastTrailEmitMs = now
+                trailBuffer.toList()
+            } else {
+                null
+            }
+        }
+        if (snapshot != null) onTrailUpdate(snapshot)
     }
 
     private fun closeTcpSocket(tcp: Socket) {
@@ -693,6 +1002,11 @@ class UdpCockpitClient(
     fun stop() {
         running.set(false)
         activeTcpSocket.get()?.let { closeTcpSocket(it) }
+        udpSocketRef.getAndSet(null)?.let { sock ->
+            try { sock.close() } catch (_: Exception) {}
+        }
+        pulseExpiryMap.clear()
+        pendingUiCmds.clear()
         txThread?.join(300)
         rxThread?.join(300)
         tcpRxThread?.join(300)

@@ -15,6 +15,7 @@ class CockpitAudioSynthesizer {
     private val sampleRate = 44100
     private val executor = Executors.newSingleThreadExecutor()
     private val random = Random()
+    @Volatile private var released = false
 
     // Pre-synthesized PCM 16-bit sound buffers
     private val relayTickBuffer: ShortArray by lazy { synthesizeRelayTick(isAlt = false) }
@@ -22,42 +23,61 @@ class CockpitAudioSynthesizer {
     private val airBrakeHissBuffer: ShortArray by lazy { synthesizeAirBrakeHiss() }
     private val shifterThunkBuffer: ShortArray by lazy { synthesizeShifterThunk() }
     private val airHornBuffer: ShortArray by lazy { synthesizeAirHornBlast() }
+    private val evReadyChimeBuffer: ShortArray by lazy { synthesizeEvReadyChime() }
+
+    private var relayTickTrack: AudioTrack? = null
+    private var relayTockTrack: AudioTrack? = null
+    private var airBrakeHissTrack: AudioTrack? = null
+    private var shifterThunkTrack: AudioTrack? = null
+    private var airHornTrack: AudioTrack? = null
+    private var evReadyChimeTrack: AudioTrack? = null
 
     private var tickToggle = false
 
     fun playIndicatorTick() {
-        if (!isEnabled) return
+        if (!isEnabled || released) return
         executor.execute {
             tickToggle = !tickToggle
-            val buffer = if (tickToggle) relayTickBuffer else relayTockBuffer
-            playPcmBuffer(buffer)
+            if (tickToggle) {
+                relayTickTrack = replayStaticTrack(relayTickTrack, relayTickBuffer)
+            } else {
+                relayTockTrack = replayStaticTrack(relayTockTrack, relayTockBuffer)
+            }
         }
     }
 
     fun playAirBrakeHiss() {
-        if (!isEnabled) return
+        if (!isEnabled || released) return
         executor.execute {
-            playPcmBuffer(airBrakeHissBuffer)
+            airBrakeHissTrack = replayStaticTrack(airBrakeHissTrack, airBrakeHissBuffer)
         }
     }
 
     fun playShifterThunk() {
-        if (!isEnabled) return
+        if (!isEnabled || released) return
         executor.execute {
-            playPcmBuffer(shifterThunkBuffer)
+            shifterThunkTrack = replayStaticTrack(shifterThunkTrack, shifterThunkBuffer)
         }
     }
 
     fun playAirHornBlast() {
-        if (!isEnabled) return
+        if (!isEnabled || released) return
         executor.execute {
-            playPcmBuffer(airHornBuffer)
+            airHornTrack = replayStaticTrack(airHornTrack, airHornBuffer)
         }
     }
 
-    private fun playPcmBuffer(buffer: ShortArray) {
-        try {
-            val audioTrack = AudioTrack.Builder()
+    fun playEvReadyChime() {
+        if (!isEnabled || released) return
+        executor.execute {
+            evReadyChimeTrack = replayStaticTrack(evReadyChimeTrack, evReadyChimeBuffer)
+        }
+    }
+
+    private fun replayStaticTrack(existing: AudioTrack?, buffer: ShortArray): AudioTrack? {
+        if (released) return existing
+        return try {
+            val track = existing ?: AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_GAME)
@@ -73,13 +93,38 @@ class CockpitAudioSynthesizer {
                 )
                 .setBufferSizeInBytes(buffer.size * 2)
                 .setTransferMode(AudioTrack.MODE_STATIC)
-                .build()
+                .build().also {
+                    it.write(buffer, 0, buffer.size)
+                }
 
-            audioTrack.write(buffer, 0, buffer.size)
-            audioTrack.play()
-            Thread.sleep((buffer.size * 1000L / sampleRate) + 20L)
-            audioTrack.release()
-        } catch (_: Exception) {}
+            if (existing != null) {
+                if (track.playState != AudioTrack.PLAYSTATE_STOPPED) {
+                    track.stop()
+                }
+                track.reloadStaticData()
+            }
+            track.play()
+            track
+        } catch (_: Exception) {
+            existing?.let { try { it.release() } catch (_: Exception) {} }
+            null
+        }
+    }
+
+    fun release() {
+        released = true
+        executor.execute {
+            listOf(relayTickTrack, relayTockTrack, airBrakeHissTrack, shifterThunkTrack, airHornTrack, evReadyChimeTrack).forEach {
+                try { it?.release() } catch (_: Exception) {}
+            }
+            relayTickTrack = null
+            relayTockTrack = null
+            airBrakeHissTrack = null
+            shifterThunkTrack = null
+            airHornTrack = null
+            evReadyChimeTrack = null
+        }
+        executor.shutdown()
     }
 
     // 1. Synthesize Relay Mechanical Tick / Tock (12ms resonant pulse)
@@ -162,6 +207,22 @@ class CockpitAudioSynthesizer {
 
             val combined = (hornTone * 0.9 + airHissState * 0.1) * envelope
             buffer[i] = (combined * 29000.0).toInt().coerceIn(-32768, 32767).toShort()
+        }
+        return buffer
+    }
+
+    // 5. Synthesize Clean Harmonic Two-Tone EV Traction Ready Chime (260ms soft bell)
+    private fun synthesizeEvReadyChime(): ShortArray {
+        val numSamples = (sampleRate * 0.26).toInt()
+        val buffer = ShortArray(numSamples)
+        val split = (numSamples * 0.44).toInt()
+        for (i in 0 until numSamples) {
+            val isSecond = i >= split
+            val localT = (if (isSecond) i - split else i).toDouble() / sampleRate
+            val freq = if (isSecond) 880.0 else 659.25 // E5 -> A5 gentle rising fourth
+            val env = (localT / 0.012).coerceAtMost(1.0) * exp(-localT * 14.0)
+            val wave = (sin(2.0 * PI * freq * localT) * 0.78 + sin(2.0 * PI * freq * 2.0 * localT) * 0.22) * env
+            buffer[i] = (wave * 15000.0).toInt().coerceIn(-32768, 32767).toShort()
         }
         return buffer
     }

@@ -14,6 +14,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.down
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -25,7 +27,11 @@ import androidx.compose.ui.test.up
 import androidx.compose.ui.unit.dp
 import com.ets2controller.config.ControllerSettings
 import com.ets2controller.config.DEFAULT_QUICK_DOCK_BITS
+import com.ets2controller.network.CockpitProtocol
+import com.ets2controller.network.MouseActions
 import com.ets2controller.network.RadioStation
+import com.ets2controller.network.StopScheduleEntry
+import com.ets2controller.network.TripSchedule
 import com.ets2controller.network.TruckTelemetryV2
 import com.ets2controller.network.UiNavCommand
 import com.ets2controller.ui.theme.GasPedalGreen
@@ -328,12 +334,206 @@ class CockpitAnimationTest {
         }
         composeRule.mainClock.advanceTimeBy(350L)
         composeRule.onNodeWithText("COCKPIT").performClick()
-        composeRule.mainClock.advanceTimeBy(250L)
+        composeRule.mainClock.advanceTimeBy(400L)
+        composeRule.onNodeWithText("VEHICLE PROFILE").assertIsDisplayed()
+        composeRule.onNodeWithText("RADIO OUTPUT").assertIsDisplayed()
         composeRule.onNodeWithText("SCREEN ORIENTATION").assertIsDisplayed()
         composeRule.onNodeWithText("Lock R").performClick()
         composeRule.mainClock.advanceTimeBy(100L)
         composeRule.onNodeWithText("Save & apply").performClick()
         composeRule.mainClock.advanceTimeBy(250L)
         assertEquals("REVERSE", activeSettings.orientationMode)
+    }
+
+    @Test
+    fun coachModeToggleBusStopTrackpadAndTripMapTimetableWorkCleanly() {
+        composeRule.mainClock.autoAdvance = false
+        var activeSettings by mutableStateOf(ControllerSettings())
+        val uiCmds = mutableListOf<Byte>()
+        val mouseActions = mutableListOf<Int>()
+        val sampleSchedule = TripSchedule(
+            mode = 2,
+            currentStop = 1,
+            totalPassengers = 44,
+            sourceCity = "Rotterdam",
+            destCity = "Paris",
+            stops = listOf(
+                StopScheduleEntry(0, "Rotterdam", 7390, 7390, 7410, 7410, 44, 0, "start"),
+                StopScheduleEntry(1, "Antwerp", 7695, 7712, 7705, 0, 0, 12, "stop")
+            )
+        )
+        val sampleTelem = TruckTelemetryV2(
+            speedKmh = 72f,
+            cruiseSpeedKmh = 80.5f,
+            speedLimitKmh = 96.6f,
+            worldX = -22200f,
+            worldZ = -2900f,
+            headingDeg = 180f,
+            gameTimeMin = 7715,
+            passengerSatisfactionPct = 64,
+            busStageCurrent = 1,
+            busStageCount = 2
+        )
+
+        composeRule.setContent {
+            DesignCockpitScreen(
+                isConnected = true,
+                connectedIp = "127.0.0.1",
+                packetsPerSec = 100,
+                savedManualIp = "127.0.0.1",
+                onSetManualIp = {},
+                rawAngleProvider = { 0f },
+                sensorModeLabel = "ACCEL",
+                throttle = 0f,
+                brake = 0f,
+                clutch = 0f,
+                buttonMask = 0L,
+                settings = activeSettings,
+                telemetry = sampleTelem,
+                onThrottleChange = {},
+                onBrakeChange = {},
+                onClutchChange = {},
+                onButtonStateChange = { _, _ -> },
+                onPulseBit = {},
+                onCalibrateClick = {},
+                onSaveSettings = { activeSettings = it },
+                onLookChange = { _, _ -> },
+                onTouchSteerChange = {},
+                onUiCommand = { uiCmds.add(it) },
+                tripSchedule = sampleSchedule,
+                onMouseCommand = { _, _, act -> mouseActions.add(act) }
+            )
+        }
+
+        // Open Quick Dock -> switch TRUCK to COACH -> verify Coach preset 'DOORS' & 'ENTER / ACT'
+        composeRule.onNodeWithContentDescription("Open quick dock").performTouchInput { click(center) }
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.onNodeWithText("COACH").performClick()
+        composeRule.mainClock.advanceTimeBy(250L)
+        assertTrue(activeSettings.coachMode)
+        composeRule.onNodeWithText("DOORS").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("ENTER / ACT").performClick()
+        composeRule.mainClock.advanceTimeBy(150L)
+        assertTrue(uiCmds.contains(UiNavCommand.ENTER))
+        composeRule.onNodeWithContentDescription("Dismiss quick dock").performTouchInput { click(Offset(20f, 20f)) }
+        composeRule.mainClock.advanceTimeBy(300L)
+
+        // Open Menu & Trackpad -> Coach mode shows ONLY Bus Stop & hides Trailer Delivery
+        composeRule.onNodeWithContentDescription("dpad").performTouchInput { click(center) }
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.onNodeWithText("BUS STOP: DROP OFF / DRIVE").assertIsDisplayed().performClick()
+        composeRule.mainClock.advanceTimeBy(120L)
+        assertTrue(uiCmds.contains(UiNavCommand.COACH_DRIVE))
+        composeRule.onNodeWithText("TRAILER DELIVERY OPTIONS").assertDoesNotExist()
+        // Switch to TRUCK -> hides Bus Stop & shows Trailer Delivery even when hasBusJob is true
+        composeRule.onNodeWithText("TRUCK").performClick()
+        composeRule.mainClock.advanceTimeBy(250L)
+        composeRule.onNodeWithText("TRAILER DELIVERY OPTIONS").assertIsDisplayed()
+        composeRule.onNodeWithText("BUS STOP: DROP OFF / DRIVE").assertDoesNotExist()
+        // Switch back to COACH -> verify TRACKPAD L CLICK -> close
+        composeRule.onNodeWithText("COACH").performClick()
+        composeRule.mainClock.advanceTimeBy(250L)
+        composeRule.onNodeWithText("TRACKPAD").performClick()
+        composeRule.mainClock.advanceTimeBy(150L)
+        composeRule.onNodeWithText("L CLICK").performClick()
+        composeRule.mainClock.advanceTimeBy(120L)
+        assertTrue(mouseActions.contains(MouseActions.LEFT_CLICK))
+        composeRule.onNodeWithText("\u2715 Close").performClick()
+        composeRule.mainClock.advanceTimeBy(300L)
+
+        // Open Data Overlay -> verify LIVE MAP, TIMETABLE & STOPS (+17 min Antwerp), and 64% Satisfaction
+        composeRule.onNodeWithContentDescription("data").performTouchInput { click(center) }
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.onNodeWithText("LIVE MAP").assertIsDisplayed()
+        composeRule.onNodeWithText("TIMETABLE & STOPS").assertIsDisplayed()
+        composeRule.onNodeWithText("Antwerp").assertIsDisplayed()
+        composeRule.onNodeWithText("+17 min").assertIsDisplayed()
+        composeRule.onNodeWithText("64%").assertIsDisplayed()
+
+        // Switch unit pill to MPH -> switch to COACH systems tab -> CRUISE SET shows exact 50 mph
+        composeRule.onNodeWithText("MPH").performClick()
+        composeRule.mainClock.advanceTimeBy(150L)
+        composeRule.onAllNodesWithText("COACH").onFirst().performClick()
+        composeRule.mainClock.advanceTimeBy(250L)
+        composeRule.onNodeWithText("50 mph").assertIsDisplayed()
+    }
+
+    @Test
+    fun electricTruckAndCoachModesRenderPowerRegenRangeAndTuningSelector() {
+        composeRule.mainClock.autoAdvance = false
+        var activeSettings by mutableStateOf(ControllerSettings(coachMode = true))
+        val evTelem = TruckTelemetryV2(
+            speedKmh = 64f,
+            gear = 2,
+            forwardGears = 2,
+            fuelPercent = 76,
+            adbluePercent = 255,
+            evFlags = CockpitProtocol.EV_FLAG_POWERTRAIN_BEV or
+                CockpitProtocol.EV_FLAG_REGEN_ACTIVE or
+                CockpitProtocol.EV_FLAG_ADBLUE_NONE or
+                CockpitProtocol.EV_FLAG_MOTOR_ACTIVE,
+            motorPowerKw = -145,
+            rangeKm = 290
+        )
+
+        composeRule.setContent {
+            DesignCockpitScreen(
+                isConnected = true,
+                connectedIp = "127.0.0.1",
+                packetsPerSec = 100,
+                savedManualIp = "127.0.0.1",
+                onSetManualIp = {},
+                rawAngleProvider = { 0f },
+                sensorModeLabel = "GAME ROT + GYRO",
+                throttle = 0f,
+                brake = 0.25f,
+                clutch = 0f,
+                buttonMask = 0L,
+                settings = activeSettings,
+                telemetry = evTelem,
+                onThrottleChange = {},
+                onBrakeChange = {},
+                onClutchChange = {},
+                onButtonStateChange = { _, _ -> },
+                onPulseBit = {},
+                onCalibrateClick = {},
+                onSaveSettings = { activeSettings = it },
+                onLookChange = { _, _ -> },
+                onTouchSteerChange = {}
+            )
+        }
+
+        // Main dash renders EV regen power bar, battery SoC, range, and REGEN stepper label
+        composeRule.onNodeWithText("REGEN RECOVERY").assertIsDisplayed()
+        composeRule.onNodeWithText("-145 kW").assertIsDisplayed()
+        composeRule.onNodeWithText("76%").assertIsDisplayed()
+        composeRule.onNodeWithText("290 km").assertIsDisplayed()
+        composeRule.onNodeWithText("REGEN").assertIsDisplayed()
+
+        // Data overlay renders EV COACH badge, HV BATTERY & REGEN, and RANGE EST.
+        composeRule.onNodeWithContentDescription("data").performTouchInput { click(center) }
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.onAllNodesWithText("EV COACH").onFirst().performClick()
+        composeRule.mainClock.advanceTimeBy(250L)
+        composeRule.onNodeWithText("HV BATTERY & REGEN").assertIsDisplayed()
+        composeRule.onNodeWithText("RANGE EST.").assertIsDisplayed()
+        composeRule.onNodeWithText("\u2715 Close").performClick()
+        composeRule.mainClock.advanceTimeBy(300L)
+
+        // Open Tuning -> Cockpit -> switch Powertrain to Diesel and save
+        composeRule.onNodeWithContentDescription("gear").performTouchInput {
+            down(center)
+            advanceEventTime(480L)
+            up()
+        }
+        composeRule.mainClock.advanceTimeBy(350L)
+        composeRule.onNodeWithText("COCKPIT").performClick()
+        composeRule.mainClock.advanceTimeBy(350L)
+        composeRule.onNodeWithText("POWERTRAIN (TRUCK & COACH)").assertIsDisplayed()
+        composeRule.onNodeWithText("Diesel").performClick()
+        composeRule.mainClock.advanceTimeBy(100L)
+        composeRule.onNodeWithText("Save & apply").performClick()
+        composeRule.mainClock.advanceTimeBy(250L)
+        assertEquals("DIESEL", activeSettings.powertrainMode)
     }
 }

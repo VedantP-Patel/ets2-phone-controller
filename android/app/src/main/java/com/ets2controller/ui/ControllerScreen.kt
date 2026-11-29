@@ -180,10 +180,10 @@ fun ControllerScreen(
     val isRedline = rpmRatio > 0.90f
     val isShiftCue = rpmRatio > 0.86f
     val speedDisplay = if (settings.speedUnitMph) (telemetry.speedKmh * 0.621371f).roundToInt() else telemetry.speedKmh.roundToInt()
-    val limitDisplay = if (telemetry.speedLimitKmh > 0) {
-        if (settings.speedUnitMph) (telemetry.speedLimitKmh * 0.621371f).roundToInt() else telemetry.speedLimitKmh
+    val limitDisplay = if (telemetry.speedLimitKmh > 0f) {
+        if (settings.speedUnitMph) (telemetry.speedLimitKmh * 0.621371f).roundToInt() else telemetry.speedLimitKmh.roundToInt()
     } else 80
-    val isOverspeed = telemetry.speedLimitKmh > 0 && speedDisplay > limitDisplay + 2
+    val isOverspeed = telemetry.speedLimitKmh > 0f && speedDisplay > limitDisplay + 2
     val gPeak = maxOf(abs(telemetry.lateralG), abs(telemetry.longitudinalG))
 
     val overspeedShakeX by infiniteTransition.animateFloat(
@@ -849,7 +849,7 @@ fun ControllerScreen(
                                         ) {
                                             CockpitVectorIcon("CRUISE", tint = CruiseSkyBlue, modifier = Modifier.size(12.dp))
                                             Text(
-                                                text = "CRUISE ${if (telemetry.cruiseSpeedKmh > 0) telemetry.cruiseSpeedKmh else 80}",
+                                                text = "CRUISE ${if (telemetry.cruiseSpeedKmh > 0f) formatSpeedValue(telemetry.cruiseSpeedKmh, settings.speedUnitMph) else if (settings.speedUnitMph) 50 else 80}",
                                                 color = CruiseSkyBlue,
                                                 fontSize = 9.5.sp,
                                                 fontWeight = FontWeight.ExtraBold,
@@ -1570,7 +1570,7 @@ fun ControllerScreen(
                             ) {
                                 CockpitVectorIcon("CRUISE", tint = CruiseSkyBlue, modifier = Modifier.size(16.dp))
                                 Text(
-                                    text = if (telemetry.isCruiseActive) "${if (telemetry.cruiseSpeedKmh > 0) telemetry.cruiseSpeedKmh else 80}" else "OFF",
+                                    text = if (telemetry.isCruiseActive) "${if (telemetry.cruiseSpeedKmh > 0f) formatSpeedValue(telemetry.cruiseSpeedKmh, settings.speedUnitMph) else if (settings.speedUnitMph) 50 else 80}" else "OFF",
                                     color = CruiseSkyBlue,
                                     fontSize = 12.sp,
                                     fontFamily = FontFamily.SansSerif,

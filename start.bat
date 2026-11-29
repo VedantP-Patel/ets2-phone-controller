@@ -15,9 +15,8 @@ set "LOCAL_APK=%ROOT_DIR%ets2-phone-controller.apk"
 set "ANDROID_OUT_APK=%ANDROID_DIR%\app\build\outputs\apk\debug\app-debug.apk"
 
 set "ETS2_BIN="
-if exist "%PC_DIR%\scripts\find_ets2.ps1" (
-    for /f "usebackq delims=" %%P in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%PC_DIR%\scripts\find_ets2.ps1" -OverrideFile "%PATH_FILE%"`) do set "ETS2_BIN=%%P"
-)
+set /a ETS2_COUNT=0
+call :DETECT_ETS2
 
 set "GAME_LOG=%USERPROFILE%\Documents\Euro Truck Simulator 2\game.log.txt"
 if not exist "%GAME_LOG%" set "GAME_LOG=%USERPROFILE%\OneDrive\Documents\Euro Truck Simulator 2\game.log.txt"
@@ -46,10 +45,12 @@ echo               ETS2 PHONE COCKPIT  //  CONTROL CENTER
 echo ========================================================================
 echo.
 
-if defined ETS2_BIN if exist "%ETS2_EXE%" (
-    echo  [OK] ETS2 Folder  : %ETS2_BIN%
+if %ETS2_COUNT% gtr 0 (
+    for /L %%I in (1,1,%ETS2_COUNT%) do (
+        call echo  [OK] ETS2 #%%I ^(%%ETS2_VER_%%I%%^): %%ETS2_BIN_%%I%%
+    )
 ) else (
-    echo  [!!] ETS2 Folder  : Not detected automatically ^(Press [P] to set path^)
+    echo  [!!] ETS2 Folder  : Not detected automatically ^(Press [P] to add path^)
 )
 
 :: 1. Ensure PC Plugin DLL exists (local build -> compiler -> GitHub Release fallback)
@@ -59,15 +60,17 @@ if not exist "%BUILT_DLL%" (
     if not exist "%BUILT_DLL%" call :DOWNLOAD_DLL >nul 2>&1
 )
 
-if exist "%BUILT_DLL%" if defined PLUGINS_DIR (
-    if not exist "%PLUGINS_DIR%" mkdir "%PLUGINS_DIR%" >nul 2>&1
-    xcopy /Y /D "%BUILT_DLL%" "%PLUGINS_DIR%\" >nul 2>&1
+set /a DLL_SYNCED=0
+if exist "%BUILT_DLL%" if %ETS2_COUNT% gtr 0 (
+    for /L %%I in (1,1,%ETS2_COUNT%) do (
+        call :SYNC_DLL_TO "%%ETS2_BIN_%%I%%"
+    )
 )
 
-if defined TARGET_DLL if exist "%TARGET_DLL%" (
-    echo  [OK] Plugin DLL   : Ready in %PLUGINS_DIR%
+if %DLL_SYNCED% gtr 0 (
+    echo  [OK] Plugin DLL   : Synced to %DLL_SYNCED% ETS2 install^(s^)
 ) else if exist "%BUILT_DLL%" (
-    echo  [!!] Plugin DLL   : Downloaded/Built, set ETS2 folder via [P] to install!
+    echo  [!!] Plugin DLL   : Downloaded/Built, add ETS2 folder via [P] to install!
 ) else (
     echo  [!!] Plugin DLL   : Missing! Press [C] to compile or download from GitHub.
 )
@@ -194,12 +197,13 @@ if errorlevel 1 (
     call :DOWNLOAD_DLL
 )
 if %errorlevel% equ 0 if exist "%BUILT_DLL%" (
-    if defined PLUGINS_DIR (
-        if not exist "%PLUGINS_DIR%" mkdir "%PLUGINS_DIR%" >nul 2>&1
-        copy /Y "%BUILT_DLL%" "%PLUGINS_DIR%\" >nul
-        echo  [OK] Plugin DLL ready and copied to %PLUGINS_DIR%
+    if %ETS2_COUNT% gtr 0 (
+        for /L %%I in (1,1,%ETS2_COUNT%) do (
+            call :SYNC_DLL_TO "%%ETS2_BIN_%%I%%"
+        )
+        echo  [OK] Plugin DLL ready and copied to %ETS2_COUNT% ETS2 install^(s^)
     ) else (
-        echo  [OK] Plugin DLL saved at %BUILT_DLL%. Press [P] to set ETS2 folder.
+        echo  [OK] Plugin DLL saved at %BUILT_DLL%. Press [P] to add ETS2 folder.
     )
 ) else (
     echo  [!!] Could not compile or download DLL. Check internet connection or install VS Build Tools.
@@ -261,21 +265,21 @@ goto MENU
 :FIX_FIREWALL
 echo.
 echo  Requesting Administrator permission to allow UDP 5005/5006, TCP 5005, and ETS2...
-powershell -NoProfile -Command "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile -Command \"Remove-NetFirewallRule -DisplayName ''ETS2 Phone Cockpit*'' -ErrorAction SilentlyContinue; New-NetFirewallRule -DisplayName ''ETS2 Phone Cockpit UDP'' -Direction Inbound -Protocol UDP -LocalPort 5005,5006 -Profile Any -Action Allow; New-NetFirewallRule -DisplayName ''ETS2 Phone Cockpit TCP'' -Direction Inbound -Protocol TCP -LocalPort 5005,8099 -Profile Any -Action Allow; if (Test-Path ''%ETS2_EXE%'') { New-NetFirewallRule -DisplayName ''ETS2 Phone Cockpit App'' -Direction Inbound -Program ''%ETS2_EXE%'' -Profile Any -Action Allow }\"'"
+powershell -NoProfile -Command "$exes = @(powershell -NoProfile -ExecutionPolicy Bypass -File '%PC_DIR%\scripts\find_ets2.ps1' -OverrideFile '%PATH_FILE%' -All | ForEach-Object { Join-Path $_ 'eurotrucks2.exe' } | Where-Object { Test-Path $_ } | Select-Object -Unique); $appCmd = ''; $i = 1; foreach ($e in $exes) { $safe = $e -replace \"'\", \"''\"; $appCmd += \"New-NetFirewallRule -DisplayName 'ETS2 Phone Cockpit App #$i' -Direction Inbound -Program '$safe' -Profile Any -Action Allow; \"; $i++ }; Start-Process powershell -Verb RunAs -Wait -ArgumentList ('-NoProfile -Command \"Remove-NetFirewallRule -DisplayName ''ETS2 Phone Cockpit*'' -ErrorAction SilentlyContinue; New-NetFirewallRule -DisplayName ''ETS2 Phone Cockpit UDP'' -Direction Inbound -Protocol UDP -LocalPort 5005,5006 -Profile Any -Action Allow; New-NetFirewallRule -DisplayName ''ETS2 Phone Cockpit TCP'' -Direction Inbound -Protocol TCP -LocalPort 5005,8099 -Profile Any -Action Allow; ' + $appCmd + '\"')"
 goto MENU
 
 :SET_ETS2_PATH
 echo.
-echo  Enter your Euro Truck Simulator 2 folder path
-echo  Example: C:\Program Files ^(x86^)\Steam\steamapps\common\Euro Truck Simulator 2
+echo  Add or set an Euro Truck Simulator 2 folder path ^(supports side-by-side 1.57 + 1.62+^)
+echo  Example: D:\Games\ETS2 1.57.2.2s
 echo.
 set "USER_ETS2="
 set /p "USER_ETS2=Path: "
 if not defined USER_ETS2 goto MENU
 set "ETS2_USER_INPUT=%USER_ETS2%"
-powershell -NoProfile -Command "$p = $env:ETS2_USER_INPUT.Trim().Trim('\"'); if ($p -match 'eurotrucks2\.exe$') { $p = Split-Path -Parent $p }; if (Test-Path (Join-Path $p 'bin\win_x64\eurotrucks2.exe')) { $p = Join-Path $p 'bin\win_x64' }; if (Test-Path (Join-Path $p 'eurotrucks2.exe')) { Set-Content -Path '%PATH_FILE%' -Value $p -Encoding UTF8; Write-Host ('[OK] Saved ETS2 path: ' + $p) -ForegroundColor Green; exit 0 } else { Write-Host '[ERROR] eurotrucks2.exe not found in that folder or bin\win_x64.' -ForegroundColor Red; exit 1 }"
+powershell -NoProfile -Command "$p = $env:ETS2_USER_INPUT.Trim().Trim('\"'); if ($p -match 'eurotrucks2\.exe$') { $p = Split-Path -Parent $p }; if (Test-Path (Join-Path $p 'bin\win_x64\eurotrucks2.exe')) { $p = Join-Path $p 'bin\win_x64' }; if (Test-Path (Join-Path $p 'eurotrucks2.exe')) { $norm = [System.IO.Path]::GetFullPath($p).TrimEnd('\'); $cur = @(); if (Test-Path '%PATH_FILE%') { $cur = @(Get-Content '%PATH_FILE%' -ErrorAction SilentlyContinue | Where-Object { $_.Trim() }) }; if ($cur -notcontains $norm) { $cur += $norm }; Set-Content -Path '%PATH_FILE%' -Value $cur -Encoding UTF8; Write-Host ('[OK] Saved ETS2 path: ' + $norm) -ForegroundColor Green; exit 0 } else { Write-Host '[ERROR] eurotrucks2.exe not found in that folder or bin\win_x64.' -ForegroundColor Red; exit 1 }"
 set "ETS2_USER_INPUT="
-for /f "usebackq delims=" %%P in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%PC_DIR%\scripts\find_ets2.ps1" -OverrideFile "%PATH_FILE%"`) do set "ETS2_BIN=%%P"
+call :DETECT_ETS2
 pause
 goto MENU
 
@@ -299,21 +303,60 @@ pause
 goto MENU
 
 :LAUNCH_GAME
-if not defined ETS2_EXE (
+if %ETS2_COUNT% leq 0 (
     echo.
-    echo  [ERROR] ETS2 folder not set! Press [P] in the menu to choose your ETS2 folder.
+    echo  [ERROR] ETS2 folder not set! Press [P] in the menu to add your ETS2 folder.
     pause
     goto MENU
 )
-if not exist "%ETS2_EXE%" (
+set "PICK_BIN=%ETS2_BIN%"
+if %ETS2_COUNT% gtr 1 (
     echo.
-    echo  [ERROR] Could not find %ETS2_EXE%. Press [P] to update the folder.
+    echo  Multiple ETS2 installations detected:
+    for /L %%I in (1,1,%ETS2_COUNT%) do (
+        call echo    [%%I] v%%ETS2_VER_%%I%%  -  %%ETS2_BIN_%%I%%
+    )
+    set "LAUNCH_IDX=1"
+    set /p "LAUNCH_IDX=Select install to launch [1-%ETS2_COUNT%, default 1]: "
+    call set "PICK_BIN=%%ETS2_BIN_%LAUNCH_IDX%%%"
+    if not defined PICK_BIN set "PICK_BIN=%ETS2_BIN%"
+)
+set "PICK_EXE=%PICK_BIN%\eurotrucks2.exe"
+if not exist "%PICK_EXE%" (
+    echo.
+    echo  [ERROR] Could not find %PICK_EXE%. Press [P] to update the folder.
     pause
     goto MENU
 )
 echo.
-echo  Launching Euro Truck Simulator 2...
+echo  Launching Euro Truck Simulator 2 ^(%PICK_BIN%^)...
 echo  IMPORTANT: Click OK when ETS2 asks "Request to use advanced SDK features"!
-start "" /D "%ETS2_BIN%" "%ETS2_EXE%"
+start "" /D "%PICK_BIN%" "%PICK_EXE%"
 timeout /t 3 >nul
+exit /b 0
+
+:DETECT_ETS2
+set "ETS2_BIN="
+set /a ETS2_COUNT=0
+if exist "%PC_DIR%\scripts\find_ets2.ps1" (
+    for /f "usebackq tokens=1,2 delims=	" %%P in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%PC_DIR%\scripts\find_ets2.ps1" -OverrideFile "%PATH_FILE%" -All -WithVersions`) do (
+        set /a ETS2_COUNT+=1
+        call :STORE_ETS2_INSTALL "%%P" "%%Q"
+    )
+)
+exit /b 0
+
+:STORE_ETS2_INSTALL
+set "ETS2_BIN_%ETS2_COUNT%=%~1"
+set "ETS2_VER_%ETS2_COUNT%=%~2"
+if "%ETS2_COUNT%"=="1" set "ETS2_BIN=%~1"
+exit /b 0
+
+:SYNC_DLL_TO
+set "S_BIN=%~1"
+if not defined S_BIN exit /b 0
+set "S_PLUG=%S_BIN%\plugins"
+if not exist "%S_PLUG%" mkdir "%S_PLUG%" >nul 2>&1
+xcopy /Y /D "%BUILT_DLL%" "%S_PLUG%\" >nul 2>&1
+if exist "%S_PLUG%\ets2_phone_plugin.dll" set /a DLL_SYNCED+=1
 exit /b 0

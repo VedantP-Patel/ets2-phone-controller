@@ -1,8 +1,18 @@
 package com.ets2controller.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,15 +37,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ets2controller.haptics.HapticCue
+import com.ets2controller.network.MouseActions
 import com.ets2controller.network.RadioStation
 import com.ets2controller.network.UiNavCommand
 import com.ets2controller.ui.theme.*
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
  * Scrollable Cab Radio browser backed by ETS2's live_streams.sii catalog.
- * Supports both in-drive ETS2 radio controls (radiotoggle/radioup/radiodown) and
- * direct phone streaming to jump straight to any of the 329 stations without pausing ETS2.
+ * Supports both in-drive ETS2 radio controls (WAKE + holdable VOL +/- + step) and
+ * Media3 ExoPlayer direct phone streaming with ICY track metadata.
  */
 @Composable
 fun DRadioOverlay(
@@ -60,7 +74,10 @@ fun DRadioOverlay(
     onOpenEts2RadioScreen: () -> Unit,
     onStreamVolumeChange: (Float) -> Unit,
     onRequestSync: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    streamNowPlaying: String? = null,
+    onHoldVolume: (Int, Boolean) -> Unit = { _, _ -> },
+    onWakeEts2Radio: () -> Unit = {}
 ) {
     val layoutDir = LocalLayoutDirection.current
     val safe = WindowInsets.safeDrawing.asPaddingValues()
@@ -88,7 +105,6 @@ fun DRadioOverlay(
             .padding(start = hPad, end = hPad, top = vPad, bottom = vPad),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Header row
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -113,7 +129,7 @@ fun DRadioOverlay(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    if (favOnly) "\u2605 Favs" else "All (${stations.size})",
+                    if (favOnly) "\u2605 Favs" else "${stations.size} synced",
                     color = if (favOnly) DarkBackground else TextBright,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold
@@ -254,6 +270,23 @@ fun DRadioOverlay(
             }
         }
 
+        if (usePhoneStream && !streamNowPlaying.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(CockpitPanel)
+                    .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                DIcon("volume", accent, Modifier.size(13.dp))
+                Text("NOW PLAYING:", color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+                Text(streamNowPlaying, color = TextBright, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
         // Bottom player & volume controls bar
         Row(
             modifier = Modifier
@@ -293,12 +326,12 @@ fun DRadioOverlay(
                     Text(streamError, color = BrakePedalRed, fontSize = 10.sp, maxLines = 1)
                 }
             } else {
-                Spacer(Modifier.width(4.dp))
-                DIcon("volume", accent, Modifier.size(16.dp))
-                SmallActionPill(icon = "minus", label = "VOL -", tint = TextBright, onClick = onEts2VolDown)
-                SmallActionPill(icon = "plus", label = "VOL +", tint = TextBright, onClick = onEts2VolUp)
+                Spacer(Modifier.width(2.dp))
+                HoldActionPill(icon = "minus", label = "VOL -", tint = TextBright, onHold = { h -> onHoldVolume(62, h) }, onTap = onEts2VolDown)
+                HoldActionPill(icon = "plus", label = "VOL +", tint = TextBright, onHold = { h -> onHoldVolume(61, h) }, onTap = onEts2VolUp)
                 SmallActionPill(icon = "star", label = "FAV", tint = accent, onClick = onEts2Fav)
                 Spacer(Modifier.weight(1f))
+                SmallActionPill(icon = "play", label = "WAKE ETS2", tint = DarkBackground, bg = ConnectedGreen, onClick = onWakeEts2Radio)
                 SmallActionPill(icon = "list", label = "ETS2 UI", tint = TextMuted, onClick = onOpenEts2RadioScreen)
             }
         }
@@ -306,20 +339,33 @@ fun DRadioOverlay(
 }
 
 /**
- * Compact modal for ETS2 Trailer Delivery parking choices (+90/+15/+0 XP)
- * and universal menu navigation (Arrow D-Pad, Tab, Enter, Esc).
+ * UI Navigation & Trackpad modal:
+ * - Adapts layout order to TRUCK vs COACH toggle (1-tap toggle in header)
+ * - Prominent BUS STOP: DROP OFF / DRIVE button (16:9 calibrated)
+ * - Trailer Delivery Options 1-3 + Confirm
+ * - D-PAD <-> TRACKPAD switcher (relative cursor move, tap-to-click, L/R click, wheel scroll)
  */
 @Composable
 fun DUiNavOverlay(
     accent: Color,
     onUiCommand: (Byte) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    coachMode: Boolean = false,
+    hasBusJob: Boolean = false,
+    isCoachSupportedByGame: Boolean = true,
+    isClassicUiGame: Boolean = false,
+    onToggleCoachMode: (Boolean) -> Unit = {},
+    onMouseCommand: (dx: Int, dy: Int, actions: Int) -> Unit = { _, _, _ -> },
+    onQuickBit: (Int) -> Unit = {}
 ) {
+    val playCue = LocalHapticCue.current
+    val reduceMotion = LocalReduceMotion.current
     val layoutDir = LocalLayoutDirection.current
     val safe = WindowInsets.safeDrawing.asPaddingValues()
     val hPad = maxOf(14.dp, safe.calculateLeftPadding(layoutDir), safe.calculateRightPadding(layoutDir))
     val vPad = maxOf(8.dp, safe.calculateTopPadding(), safe.calculateBottomPadding())
     var selectedDelivery by remember { mutableIntStateOf(0) }
+    var useTrackpad by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -334,9 +380,34 @@ fun DUiNavOverlay(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Trailer Delivery & UI Menu", color = TextBright, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Menu & Trackpad", color = TextBright, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                ModePillPair(
+                    left = "TRUCK",
+                    right = "COACH",
+                    rightSelected = coachMode,
+                    accent = accent,
+                    onSelect = onToggleCoachMode
+                )
+                if (!isCoachSupportedByGame) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(ScaniaAmber.copy(alpha = 0.16f))
+                            .border(1.dp, ScaniaAmber.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = if (isClassicUiGame) "ETS2 \u22641.57" else "FREIGHT",
+                            color = ScaniaAmber,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
+                }
+            }
             Text(
-                "ETS2 WINDOW FOCUSED \u00B7 PICK OPTION THEN CONFIRM",
+                if (coachMode) "COACH OPS \u00B7 KEEP ETS2 FOCUSED ON PC" else "TRUCK FREIGHT \u00B7 KEEP ETS2 FOCUSED ON PC",
                 color = TextMuted,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Medium,
@@ -349,7 +420,10 @@ fun DUiNavOverlay(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { onDismiss() }
+                    .clickable {
+                        playCue(HapticCue.UI_TICK, 0.7f)
+                        onDismiss()
+                    }
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             )
         }
@@ -358,81 +432,282 @@ fun DUiNavOverlay(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Left: Trailer Delivery 3 options
-            DCard(modifier = Modifier.weight(1.1f).fillMaxHeight()) {
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("TRAILER DELIVERY OPTIONS", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
-                    listOf(
-                        Triple(1, "Where do you need it?", "+90 XP \u00B7 Skilled Reverse"),
-                        Triple(2, "Let's play it safe", "+15 XP \u00B7 Easy Pull-In"),
-                        Triple(3, "Sorry, in a hurry (Skip)", "+0 XP \u00B7 Instant Finish")
-                    ).forEach { (opt, title, sub) ->
-                        val picked = selectedDelivery == opt
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (picked) accent.copy(alpha = 0.16f) else CockpitDeep)
-                                .border(1.dp, if (picked) accent else CockpitBorder, RoundedCornerShape(10.dp))
-                                .clickable {
-                                    selectedDelivery = opt
-                                    val cmd = when (opt) {
-                                        1 -> UiNavCommand.DELIVERY_OPT_1
-                                        2 -> UiNavCommand.DELIVERY_OPT_2
-                                        else -> UiNavCommand.DELIVERY_OPT_3
-                                    }
-                                    onUiCommand(cmd)
-                                }
-                                .padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column {
-                                Text(title, color = TextBright, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                Text(sub, color = if (picked) accent else TextMuted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            Text(if (picked) "SELECTED" else "SELECT", color = if (picked) accent else TextMuted, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(ConnectedGreen)
-                            .clickable { onUiCommand(UiNavCommand.DELIVERY_CONFIRM) },
-                        contentAlignment = Alignment.Center
+            // Left: Strictly separated COACH Operations vs TRUCK Delivery & Trailer Actions
+            DCard(modifier = Modifier.weight(1.05f).fillMaxHeight()) {
+                AnimatedContent(
+                    targetState = coachMode,
+                    modifier = Modifier.fillMaxSize(),
+                    transitionSpec = {
+                        if (reduceMotion) EnterTransition.None togetherWith ExitTransition.None
+                        else fadeIn(tween(150)) togetherWith fadeOut(tween(110))
+                    },
+                    label = "uiNavLeftMode"
+                ) { isCoach ->
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        Text("\u2713  CONFIRM DELIVERY", color = DarkBackground, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                        if (isCoach) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("COACH BUS STOP ACTION", color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.7.sp)
+                                if (hasBusJob) {
+                                    Text("ACTIVE ROUTE", color = ConnectedGreen, fontSize = 8.5.sp, fontWeight = FontWeight.Black)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(64.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(accent)
+                                    .border(1.dp, accent, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        playCue(HapticCue.SWITCH_CLICK, 1.0f)
+                                        onUiCommand(UiNavCommand.COACH_DRIVE)
+                                    }
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text(
+                                        "BUS STOP: DROP OFF / DRIVE",
+                                        color = DarkBackground,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                    Text(
+                                        "Clicks ETS2 bottom-right coach stop button",
+                                        color = DarkBackground.copy(alpha = 0.78f),
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                DIcon("doors", DarkBackground, Modifier.size(20.dp))
+                            }
+
+                            Text("COACH CABIN & ROUTE CONTROLS", color = TextMuted, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
+                            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                NavQuickBtn("DOORS", "doors", Modifier.weight(1f).fillMaxHeight(), accent) {
+                                    playCue(HapticCue.SWITCH_CLICK, 0.9f)
+                                    onQuickBit(64)
+                                }
+                                NavQuickBtn("PARK CAM", "cam_top", Modifier.weight(1f).fillMaxHeight(), CruiseSkyBlue) {
+                                    playCue(HapticCue.SWITCH_CLICK, 0.85f)
+                                    onQuickBit(65)
+                                }
+                                NavQuickBtn("INFOTAIN", "infotainment", Modifier.weight(1f).fillMaxHeight(), TextBright) {
+                                    playCue(HapticCue.UI_TICK, 0.9f)
+                                    onQuickBit(66)
+                                }
+                                NavQuickBtn("CAB LIGHT", "sun", Modifier.weight(1f).fillMaxHeight(), TextBright) {
+                                    playCue(HapticCue.SWITCH_CLICK, 0.8f)
+                                    onQuickBit(58)
+                                }
+                            }
+                            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                NavQuickBtn("ROUTE HUD", "map", Modifier.weight(1f).fillMaxHeight(), CruiseSkyBlue) {
+                                    playCue(HapticCue.SWITCH_CLICK, 0.85f)
+                                    onQuickBit(83)
+                                }
+                                NavQuickBtn("ADVISOR", "route", Modifier.weight(1f).fillMaxHeight(), TextBright) {
+                                    playCue(HapticCue.UI_TICK, 0.85f)
+                                    onQuickBit(8)
+                                }
+                                NavQuickBtn("SERVICE", "clock", Modifier.weight(1f).fillMaxHeight(), ScaniaAmber) {
+                                    playCue(HapticCue.UI_TICK, 0.85f)
+                                    onQuickBit(32)
+                                }
+                                NavQuickBtn("ENTER / ACT", "check", Modifier.weight(1f).fillMaxHeight(), ConnectedGreen) {
+                                    playCue(HapticCue.SWITCH_CLICK, 0.95f)
+                                    onUiCommand(UiNavCommand.ENTER)
+                                }
+                            }
+                        } else {
+                            Text("TRAILER DELIVERY OPTIONS", color = TextMuted, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
+                            listOf(
+                                Triple(1, "Where do you need it?", "+90 XP \u00B7 Skilled Reverse"),
+                                Triple(2, "Let's play it safe", "+15 XP \u00B7 Easy Pull-In"),
+                                Triple(3, "Sorry, in a hurry (Skip)", "+0 XP \u00B7 Instant Finish")
+                            ).forEach { (opt, title, sub) ->
+                                val picked = selectedDelivery == opt
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (picked) accent.copy(alpha = 0.16f) else CockpitDeep)
+                                        .border(1.dp, if (picked) accent else CockpitBorder, RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            playCue(HapticCue.SWITCH_CLICK, 0.9f)
+                                            selectedDelivery = opt
+                                            val cmd = when (opt) {
+                                                1 -> UiNavCommand.DELIVERY_OPT_1
+                                                2 -> UiNavCommand.DELIVERY_OPT_2
+                                                else -> UiNavCommand.DELIVERY_OPT_3
+                                            }
+                                            onUiCommand(cmd)
+                                        }
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column {
+                                        Text(title, color = TextBright, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text(sub, color = if (picked) accent else TextMuted, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Text(if (picked) "SELECTED" else "SELECT", color = if (picked) accent else TextMuted, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ConnectedGreen)
+                                    .clickable {
+                                        playCue(HapticCue.HOLD_CONFIRM, 0.95f)
+                                        onUiCommand(UiNavCommand.DELIVERY_CONFIRM)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("\u2713  CONFIRM DELIVERY", color = DarkBackground, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                            }
+                            Text("TRUCK TRAILER & DOCK HELPERS", color = TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
+                            Row(Modifier.height(44.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                NavQuickBtn("COUPLE", "link", Modifier.weight(1f).fillMaxHeight(), accent) {
+                                    playCue(HapticCue.SWITCH_CLICK, 0.9f)
+                                    onQuickBit(20)
+                                }
+                                NavQuickBtn("QUICK PARK", "park", Modifier.weight(1f).fillMaxHeight(), ConnectedGreen) {
+                                    playCue(HapticCue.SWITCH_CLICK, 0.9f)
+                                    onQuickBit(82)
+                                }
+                                NavQuickBtn("TRK AXLE", "axle_truck", Modifier.weight(1f).fillMaxHeight(), TextBright) {
+                                    playCue(HapticCue.UI_TICK, 0.85f)
+                                    onQuickBit(19)
+                                }
+                                NavQuickBtn("TRL AXLE", "axle_trailer", Modifier.weight(1f).fillMaxHeight(), TextBright) {
+                                    playCue(HapticCue.UI_TICK, 0.85f)
+                                    onQuickBit(44)
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            // Right: Universal UI D-Pad
-            DCard(modifier = Modifier.weight(0.9f).fillMaxHeight()) {
+            // Right: D-Pad <-> Trackpad Switcher
+            DCard(modifier = Modifier.weight(0.95f).fillMaxHeight()) {
                 Column(
-                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                    modifier = Modifier.fillMaxSize().padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("UNIVERSAL MENU D-PAD", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
-                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        NavPadBtn("TAB", Modifier.weight(1f).fillMaxHeight()) { onUiCommand(UiNavCommand.TAB) }
-                        NavPadBtn("\u25B2 UP", Modifier.weight(1f).fillMaxHeight(), accent) { onUiCommand(UiNavCommand.UP) }
-                        NavPadBtn("ESC", Modifier.weight(1f).fillMaxHeight(), SoftRed) { onUiCommand(UiNavCommand.ESC) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (useTrackpad) "PC MOUSE TRACKPAD" else "UNIVERSAL MENU D-PAD",
+                            color = TextMuted,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.7.sp
+                        )
+                        ModePillPair(
+                            left = "D-PAD",
+                            right = "TRACKPAD",
+                            rightSelected = useTrackpad,
+                            accent = accent,
+                            onSelect = { useTrackpad = it }
+                        )
                     }
-                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        NavPadBtn("\u25C0 LEFT", Modifier.weight(1f).fillMaxHeight(), accent) { onUiCommand(UiNavCommand.LEFT) }
-                        NavPadBtn("\u2713 ENTER", Modifier.weight(1.1f).fillMaxHeight(), DarkBackground, accent) { onUiCommand(UiNavCommand.ENTER) }
-                        NavPadBtn("RIGHT \u25B6", Modifier.weight(1f).fillMaxHeight(), accent) { onUiCommand(UiNavCommand.RIGHT) }
-                    }
-                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Spacer(Modifier.weight(1f))
-                        NavPadBtn("\u25BC DOWN", Modifier.weight(1f).fillMaxHeight(), accent) { onUiCommand(UiNavCommand.DOWN) }
-                        Spacer(Modifier.weight(1f))
+
+                    if (!useTrackpad) {
+                        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            NavPadBtn("TAB", Modifier.weight(1f).fillMaxHeight()) { playCue(HapticCue.UI_TICK, 0.9f); onUiCommand(UiNavCommand.TAB) }
+                            NavPadBtn("\u25B2 UP", Modifier.weight(1f).fillMaxHeight(), accent) { playCue(HapticCue.UI_TICK, 0.85f); onUiCommand(UiNavCommand.UP) }
+                            NavPadBtn("ESC", Modifier.weight(1f).fillMaxHeight(), SoftRed) { playCue(HapticCue.ACTION_CANCEL, 0.9f); onUiCommand(UiNavCommand.ESC) }
+                        }
+                        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            NavPadBtn("\u25C0 LEFT", Modifier.weight(1f).fillMaxHeight(), accent) { playCue(HapticCue.UI_TICK, 0.85f); onUiCommand(UiNavCommand.LEFT) }
+                            NavPadBtn("\u2713 ENTER", Modifier.weight(1.1f).fillMaxHeight(), DarkBackground, accent) { playCue(HapticCue.SWITCH_CLICK, 1.0f); onUiCommand(UiNavCommand.ENTER) }
+                            NavPadBtn("RIGHT \u25B6", Modifier.weight(1f).fillMaxHeight(), accent) { playCue(HapticCue.UI_TICK, 0.85f); onUiCommand(UiNavCommand.RIGHT) }
+                        }
+                        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Spacer(Modifier.weight(1f))
+                            NavPadBtn("\u25BC DOWN", Modifier.weight(1f).fillMaxHeight(), accent) { playCue(HapticCue.UI_TICK, 0.85f); onUiCommand(UiNavCommand.DOWN) }
+                            Spacer(Modifier.weight(1f))
+                        }
+                    } else {
+                        var accumX by remember { mutableFloatStateOf(0f) }
+                        var accumY by remember { mutableFloatStateOf(0f) }
+                        var hapticDistPx by remember { mutableFloatStateOf(0f) }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(CockpitDeep)
+                                .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                .pointerInput(Unit) {
+                                    detectTapGestures {
+                                        playCue(HapticCue.TRACKPAD_LCLICK, 0.9f)
+                                        onMouseCommand(0, 0, MouseActions.LEFT_CLICK)
+                                    }
+                                }
+                                .pointerInput(Unit) {
+                                    detectDragGestures { change, dragAmount ->
+                                        change.consume()
+                                        accumX += dragAmount.x
+                                        accumY += dragAmount.y
+                                        hapticDistPx += hypot(dragAmount.x, dragAmount.y)
+                                        if (hapticDistPx >= 28f) {
+                                            hapticDistPx = 0f
+                                            playCue(HapticCue.TRACKPAD_MOVE, 0.65f)
+                                        }
+                                        val ix = accumX.toInt()
+                                        val iy = accumY.toInt()
+                                        if (abs(ix) >= 1 || abs(iy) >= 1) {
+                                            accumX -= ix
+                                            accumY -= iy
+                                            onMouseCommand(ix.coerceIn(-127, 127), iy.coerceIn(-127, 127), 0)
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                DIcon("cursor", accent.copy(alpha = 0.7f), Modifier.size(26.dp))
+                                Text("DRAG TO MOVE CURSOR \u00B7 TAP TO CLICK", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(42.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            NavPadBtn("L CLICK", Modifier.weight(1.2f).fillMaxHeight(), DarkBackground, accent) {
+                                playCue(HapticCue.TRACKPAD_LCLICK, 0.95f)
+                                onMouseCommand(0, 0, MouseActions.LEFT_CLICK)
+                            }
+                            NavPadBtn("R CLICK", Modifier.weight(1f).fillMaxHeight()) {
+                                playCue(HapticCue.TRACKPAD_RCLICK, 0.95f)
+                                onMouseCommand(0, 0, MouseActions.RIGHT_CLICK)
+                            }
+                            NavPadBtn("\u25B2 SCRL", Modifier.weight(0.9f).fillMaxHeight()) {
+                                playCue(HapticCue.TRACKPAD_SCROLL, 0.8f)
+                                onMouseCommand(0, 0, MouseActions.WHEEL_UP)
+                            }
+                            NavPadBtn("\u25BC SCRL", Modifier.weight(0.9f).fillMaxHeight()) {
+                                playCue(HapticCue.TRACKPAD_SCROLL, 0.8f)
+                                onMouseCommand(0, 0, MouseActions.WHEEL_DOWN)
+                            }
+                        }
                     }
                 }
             }
@@ -441,7 +716,31 @@ fun DUiNavOverlay(
 }
 
 @Composable
+private fun NavQuickBtn(
+    label: String,
+    icon: String,
+    modifier: Modifier,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(CockpitDeep)
+            .border(1.dp, CockpitBorder, RoundedCornerShape(9.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
+    ) {
+        DIcon(icon, tint, Modifier.size(16.dp))
+        Text(label, color = TextBright, fontSize = 8.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
 private fun ModePillPair(left: String, right: String, rightSelected: Boolean, accent: Color, onSelect: (Boolean) -> Unit) {
+    val playCue = LocalHapticCue.current
     Row(
         modifier = Modifier
             .height(30.dp)
@@ -455,13 +754,54 @@ private fun ModePillPair(left: String, right: String, rightSelected: Boolean, ac
                 modifier = Modifier
                     .fillMaxHeight()
                     .background(if (on) accent else Color.Transparent)
-                    .clickable { onSelect(isRight) }
+                    .clickable {
+                        playCue(HapticCue.SWITCH_CLICK, 0.85f)
+                        onSelect(isRight)
+                    }
                     .padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(label, color = if (on) DarkBackground else TextMuted, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
             }
         }
+    }
+}
+
+@Composable
+private fun HoldActionPill(
+    icon: String,
+    label: String,
+    tint: Color,
+    onHold: (Boolean) -> Unit,
+    onTap: () -> Unit
+) {
+    var pressed by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (pressed) CockpitPanel else CockpitDeep)
+            .border(1.dp, if (pressed) TextBright else CockpitBorder, RoundedCornerShape(8.dp))
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    pressed = true
+                    onHold(true)
+                    onTap()
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        if (ev.changes.all { !it.pressed }) break
+                    }
+                    pressed = false
+                    onHold(false)
+                }
+            }
+            .padding(horizontal = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        DIcon(icon, tint, Modifier.size(15.dp))
+        Text(label, color = tint, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
     }
 }
 

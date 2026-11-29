@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ets2controller.config.COACH_QUICK_DOCK_BITS
 import com.ets2controller.config.DEFAULT_QUICK_DOCK_BITS
 import com.ets2controller.config.normalizeQuickDockBits
 import com.ets2controller.config.placeInQuickDockSlot
@@ -52,21 +53,118 @@ internal data class ControlAction(
 )
 
 internal val CONTROL_GROUPS: List<Pair<String, List<ControlAction>>> = listOf(
-    "DRIVE ASSIST" to listOf(ControlAction("ACC gap", "acc_gap", 46), ControlAction("AEB brake", "brake", 48), ControlAction("Lane assist", "lane", 47), ControlAction("Drive", "d", 56), ControlAction("Reverse", "r", 57)),
-    "BRAKES" to listOf(ControlAction("Park", "park", 6, true), ControlAction("Eng brake", "exh", 7), ControlAction("Retarder up", "up", 24), ControlAction("Retarder dn", "down", 25), ControlAction("Trailer brake", "trailer", 45, momentary = true)),
-    "TRAILER AND AXLES" to listOf(ControlAction("Couple", "link", 20, true), ControlAction("Trailer axle", "axle_trailer", 44), ControlAction("Truck axle", "axle_truck", 19), ControlAction("Diff lock", "lock", 18), ControlAction("Susp reset", "reset", 53)),
-    "SUSPENSION" to listOf(ControlAction("Front up", "susp_f_up", 49, momentary = true), ControlAction("Front down", "susp_f_dn", 50, momentary = true), ControlAction("Rear up", "susp_r_up", 51, momentary = true), ControlAction("Rear down", "susp_r_dn", 52, momentary = true), ControlAction("Neutral", "n", 17)),
-    "ELECTRICS AND LIGHTS" to listOf(ControlAction("Engine", "engine", 1, true), ControlAction("Lights", "low", 2), ControlAction("High beam", "high", 21), ControlAction("Flash", "flash", 35, momentary = true), ControlAction("Cabin lt", "sun", 58)),
-    "CABIN" to listOf(ControlAction("Window L", "window", 54, momentary = true), ControlAction("Window R", "window", 55, momentary = true), ControlAction("Beacon", "beacon", 22), ControlAction("Wipers", "wiper", 12), ControlAction("Air horn", "horn", 23, momentary = true)),
-    "VIEWS" to listOf(ControlAction("Look L", "look_left", 38), ControlAction("Look R", "look_right", 39), ControlAction("Map", "map", 42), ControlAction("Dash info", "gauge", 29), ControlAction("Service", "clock", 41)),
-    "CAMERAS" to listOf(ControlAction("Interior", "cam_interior", 13), ControlAction("Chase", "cam_chase", 34), ControlAction("Top", "cam_top", 37), ControlAction("Window", "cam_window", 33), ControlAction("Mirrors", "mirror", 40)),
-    "GAME" to listOf(ControlAction("Route", "route", 8), ControlAction("Job info", "job", 31), ControlAction("Photo", "cam", 59), ControlAction("Quick save", "save", 32), ControlAction("Pause", "pause", 43), ControlAction("Activate", "check", 30))
+    "COACH DOORS & COMFORT" to listOf(
+        ControlAction("Doors", "doors", 64),
+        ControlAction("Park Cam", "cam_top", 65),
+        ControlAction("Infotainment", "infotainment", 66),
+        ControlAction("Cabin lt", "sun", 58),
+        ControlAction("Enter / Act", "check", 30)
+    ),
+    "COACH SHADES & HUD" to listOf(
+        ControlAction("Shade L+", "shade_up", 67, momentary = true),
+        ControlAction("Shade L-", "shade_dn", 68, momentary = true),
+        ControlAction("Shade R+", "shade_up", 69, momentary = true),
+        ControlAction("Shade R-", "shade_dn", 70, momentary = true),
+        ControlAction("Route HUD", "map", 83)
+    ),
+    "DRIVE ASSIST" to listOf(
+        ControlAction("ACC gap", "acc_gap", 46),
+        ControlAction("AEB brake", "brake", 48),
+        ControlAction("Lane assist", "lane", 47),
+        ControlAction("LKA mode", "lane", 74),
+        ControlAction("Power mode", "gauge", 75)
+    ),
+    "BRAKES" to listOf(
+        ControlAction("Park", "park", 6, true),
+        ControlAction("Handbrake", "park", 71),
+        ControlAction("Eng brake", "exh", 7),
+        ControlAction("EngBrk auto", "exh", 72),
+        ControlAction("Retard auto", "updown", 73)
+    ),
+    "RETARDER & SMART BRAKE" to listOf(
+        ControlAction("Retarder up", "up", 24),
+        ControlAction("Retarder dn", "down", 25),
+        ControlAction("Trailer brake", "trailer", 45, momentary = true),
+        ControlAction("Smart brk", "brake", 80),
+        ControlAction("SB swap", "updown", 81)
+    ),
+    "TRAILER AND AXLES" to listOf(
+        ControlAction("Couple", "link", 20, true),
+        ControlAction("Trailer axle", "axle_trailer", 44),
+        ControlAction("Truck axle", "axle_truck", 19),
+        ControlAction("Diff lock", "lock", 18),
+        ControlAction("Quick park", "park", 82)
+    ),
+    "SUSPENSION & GEAR" to listOf(
+        ControlAction("Front up", "susp_f_up", 49, momentary = true),
+        ControlAction("Front down", "susp_f_dn", 50, momentary = true),
+        ControlAction("Rear up", "susp_r_up", 51, momentary = true),
+        ControlAction("Rear down", "susp_r_dn", 52, momentary = true),
+        ControlAction("Susp reset", "reset", 53)
+    ),
+    "TRAILER SUSPENSION & SHIFT" to listOf(
+        ControlAction("Trlr susp+", "susp_r_up", 76, momentary = true),
+        ControlAction("Trlr susp-", "susp_r_dn", 77, momentary = true),
+        ControlAction("Drive", "d", 56),
+        ControlAction("Neutral", "n", 17),
+        ControlAction("Reverse", "r", 57)
+    ),
+    "ELECTRICS AND WINDOWS" to listOf(
+        ControlAction("Engine", "engine", 1, true),
+        ControlAction("Lights", "low", 2),
+        ControlAction("High beam", "high", 21),
+        ControlAction("Flash", "flash", 35, momentary = true),
+        ControlAction("Beacon", "beacon", 22)
+    ),
+    "CABIN & WINDOWS" to listOf(
+        ControlAction("Window L+", "window", 54, momentary = true),
+        ControlAction("Window L-", "window", 78, momentary = true),
+        ControlAction("Window R+", "window", 55, momentary = true),
+        ControlAction("Window R-", "window", 79, momentary = true),
+        ControlAction("Air horn", "horn", 23, momentary = true)
+    ),
+    "VIEWS & WIPERS" to listOf(
+        ControlAction("Wipers", "wiper", 12),
+        ControlAction("Look L", "look_left", 38),
+        ControlAction("Look R", "look_right", 39),
+        ControlAction("Map", "map", 42),
+        ControlAction("Dash info", "gauge", 29)
+    ),
+    "CAMERAS" to listOf(
+        ControlAction("Interior", "cam_interior", 13),
+        ControlAction("Chase", "cam_chase", 34),
+        ControlAction("Top", "cam_top", 37),
+        ControlAction("Window", "cam_window", 33),
+        ControlAction("Mirrors", "mirror", 40)
+    ),
+    "GAME" to listOf(
+        ControlAction("Route", "route", 8),
+        ControlAction("Job info", "job", 31),
+        ControlAction("Service", "clock", 41),
+        ControlAction("Photo", "cam", 59),
+        ControlAction("Quick save", "save", 32),
+        ControlAction("Pause", "pause", 43)
+    )
 )
+
+internal fun orderedControlGroups(coachMode: Boolean): List<Pair<String, List<ControlAction>>> =
+    if (coachMode) CONTROL_GROUPS
+    else CONTROL_GROUPS.drop(2) + CONTROL_GROUPS.take(2)
 
 private val CONTROL_BY_BIT: Map<Int, ControlAction> =
     CONTROL_GROUPS.asSequence().flatMap { it.second.asSequence() }.associateBy { it.bit }
 
 internal fun findControlByBit(bit: Int): ControlAction? = CONTROL_BY_BIT[bit]
+
+internal fun controlDisplayLabel(action: ControlAction, isEv: Boolean): String = if (!isEv) action.label else when (action.bit) {
+    1 -> "Motor"
+    7 -> "One-Pedal"
+    24 -> "Regen +"
+    25 -> "Regen -"
+    72 -> "Auto Regen"
+    73 -> "Regen Hold"
+    else -> action.label
+}
 
 internal fun isControlActive(bit: Int, t: TruckTelemetryV2): Boolean = when (bit) {
     1 -> t.isEngineRunning
@@ -93,7 +191,10 @@ fun DMorePanel(
     onUpdateQuickDock: (List<Int>) -> Unit = {},
     onTrigger: (Int) -> Unit,
     onHoldChange: (Int, Boolean) -> Unit = { _, _ -> },
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    coachMode: Boolean = false,
+    onToggleCoachMode: (Boolean) -> Unit = {},
+    isEv: Boolean = false
 ) {
     val accent = LocalAccent.current
     val reduceMotion = LocalReduceMotion.current
@@ -104,7 +205,9 @@ fun DMorePanel(
     val topPad = maxOf(10.dp, safe.calculateTopPadding())
     val botPad = maxOf(10.dp, safe.calculateBottomPadding())
 
-    val dockSlots = remember(quickDockBits) { normalizeQuickDockBits(quickDockBits) }
+    val dockDefaults = if (coachMode) COACH_QUICK_DOCK_BITS else DEFAULT_QUICK_DOCK_BITS
+    val dockSlots = remember(quickDockBits, coachMode) { normalizeQuickDockBits(quickDockBits, dockDefaults) }
+    val groups = remember(coachMode) { orderedControlGroups(coachMode) }
     var pinMode by remember { mutableStateOf(false) }
     var selectedBit by remember { mutableStateOf<Int?>(null) }
     var selectedSlot by remember { mutableStateOf<Int?>(null) }
@@ -116,7 +219,30 @@ fun DMorePanel(
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("More", color = TextBright, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("More", color = TextBright, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(CockpitPanel)
+                        .border(1.dp, CockpitBorder, RoundedCornerShape(8.dp))
+                ) {
+                    listOf(false to "TRUCK", true to "COACH").forEach { (isCoach, label) ->
+                        val on = coachMode == isCoach
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .background(if (on) accent else Color.Transparent)
+                                .clickable { onToggleCoachMode(isCoach) }
+                                .padding(horizontal = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, color = if (on) DarkBackground else TextMuted, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
+            }
             val hint = when {
                 !pinMode -> "TAP OR SCROLL \u00B7 HOLD RINGED BUTTONS"
                 selectedBit != null -> "TAP SLOT #1\u2013#8 FOR ${(findControlByBit(selectedBit!!)?.label ?: "").uppercase()}"
@@ -151,7 +277,8 @@ fun DMorePanel(
             Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            listOf(CONTROL_GROUPS.take(5), CONTROL_GROUPS.drop(5)).forEach { col ->
+            val mid = (groups.size + 1) / 2
+            listOf(groups.take(mid), groups.drop(mid)).forEach { col ->
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     col.forEach { (title, items) ->
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -186,7 +313,7 @@ fun DMorePanel(
                                                     .clickable {
                                                         val targetSlot = selectedSlot
                                                         if (targetSlot != null) {
-                                                            onUpdateQuickDock(placeInQuickDockSlot(dockSlots, targetSlot, it0.bit))
+                                                            onUpdateQuickDock(placeInQuickDockSlot(dockSlots, targetSlot, it0.bit, dockDefaults))
                                                             selectedSlot = null
                                                             selectedBit = null
                                                         } else {
@@ -199,7 +326,7 @@ fun DMorePanel(
                                             ) {
                                                 DIcon(it0.icon, if (isPicked || dockIdx >= 0) accent else TextBright, Modifier.size(16.dp))
                                                 Text(
-                                                    it0.label.uppercase(),
+                                                    controlDisplayLabel(it0, isEv).uppercase(),
                                                     color = if (isPicked) accent else TextBright,
                                                     fontSize = 7.5.sp,
                                                     fontWeight = FontWeight.ExtraBold,
@@ -223,7 +350,7 @@ fun DMorePanel(
                                             }
                                         } else {
                                             DTile(
-                                                it0.label, it0.icon, Modifier.fillMaxSize(),
+                                                controlDisplayLabel(it0, isEv), it0.icon, Modifier.fillMaxSize(),
                                                 guarded = it0.guarded, holdMs = holdMs, slideOffCancel = slideOffCancel,
                                                 iconSize = 19.dp,
                                                 onPressChanged = if (it0.momentary) { held -> onHoldChange(it0.bit, held) } else null,
@@ -276,7 +403,7 @@ fun DMorePanel(
                             .clickable {
                                 val pickBit = selectedBit
                                 if (pickBit != null) {
-                                    onUpdateQuickDock(placeInQuickDockSlot(dockSlots, idx, pickBit))
+                                    onUpdateQuickDock(placeInQuickDockSlot(dockSlots, idx, pickBit, dockDefaults))
                                     selectedBit = null
                                     selectedSlot = null
                                 } else {
@@ -309,7 +436,7 @@ fun DMorePanel(
                         .background(CockpitTile)
                         .border(1.dp, ScaniaAmber.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
                         .clickable {
-                            onUpdateQuickDock(DEFAULT_QUICK_DOCK_BITS)
+                            onUpdateQuickDock(dockDefaults)
                             selectedBit = null
                             selectedSlot = null
                         }

@@ -15,14 +15,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ets2controller.haptics.HapticCue
 import com.ets2controller.ui.theme.CockpitBorder
 import com.ets2controller.ui.theme.CockpitPanel
 
@@ -35,9 +34,10 @@ fun PedalSlider(
     onDoubleTap: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val haptic = LocalHapticFeedback.current
+    val playCue = LocalHapticCue.current
     var sliderSize by remember { mutableStateOf(IntSize.Zero) }
     var lastStep by remember { mutableIntStateOf(0) }
+    var hitMax by remember { mutableStateOf(false) }
     var lastTapTimeMs by remember { mutableLongStateOf(0L) }
 
     // Smooth visual animation
@@ -55,9 +55,17 @@ fun PedalSlider(
 
         // Haptic feedback at 25%, 50%, 75%, 100%
         val step = (result * 4).toInt()
-        if (step != lastStep) {
+        if (step != lastStep && step > 0) {
             lastStep = step
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            if (result >= 0.97f && !hitMax) {
+                hitMax = true
+                playCue(HapticCue.PEDAL_MAX, 0.95f)
+            } else {
+                playCue(HapticCue.PEDAL_NOTCH, 0.45f + step * 0.14f)
+            }
+        } else if (step == 0) {
+            lastStep = 0
+            hitMax = false
         }
 
         onValueChange(result)
@@ -93,13 +101,14 @@ fun PedalSlider(
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
+                        playCue(HapticCue.PEDAL_ENGAGE, 0.7f)
                         calculateValue(down.position.y)
 
                         // Check double tap (e.g. gas double tap triggers cruise control)
                         val nowMs = System.currentTimeMillis()
                         // Only trigger double-tap if tapped in the lower half of the pedal
                         if (nowMs - lastTapTimeMs < 300L && down.position.y > sliderSize.height * 0.4f) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            playCue(HapticCue.HOLD_CONFIRM, 0.9f)
                             onDoubleTap?.invoke()
                             lastTapTimeMs = 0L
                         } else {

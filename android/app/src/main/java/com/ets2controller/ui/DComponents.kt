@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import com.ets2controller.haptics.HapticCue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -130,7 +131,7 @@ fun DTile(
     extra: @Composable BoxScope.() -> Unit = {},
     onTap: () -> Unit = {}
 ) {
-    val buzz = LocalBuzz.current
+    val playCue = LocalHapticCue.current
     val blink = LocalBlink.current
     val scope = rememberCoroutineScope()
     var pressed by remember { mutableStateOf(false) }
@@ -195,13 +196,29 @@ fun DTile(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     pressed = true
                     curPress?.invoke(true)
-                    if (curPress == null) buzz(10L, 60)
+                    if (curPress == null) {
+                        playCue(if (guarded) HapticCue.HOLD_PROGRESS else HapticCue.UI_TICK, 0.85f)
+                    } else {
+                        playCue(HapticCue.SWITCH_CLICK, 0.9f)
+                    }
                     var fired = false
                     var cancelled = false
+                    var lastProgressTick = 0
                     val job = if (guarded) scope.launch {
-                        if (awaitHoldConfirm(holdMs) { hold = it }) {
+                        if (awaitHoldConfirm(holdMs) { prog ->
+                                hold = prog
+                                val step = when {
+                                    prog >= 0.66f -> 2
+                                    prog >= 0.33f -> 1
+                                    else -> 0
+                                }
+                                if (step > lastProgressTick) {
+                                    lastProgressTick = step
+                                    playCue(HapticCue.HOLD_PROGRESS, 0.45f + step * 0.25f)
+                                }
+                            }) {
                             fired = true
-                            buzz(32L, 210)
+                            playCue(HapticCue.HOLD_CONFIRM, 1.0f)
                             curTap()
                             flash()
                         }
@@ -218,10 +235,13 @@ fun DTile(
                             val dx = p.x - down.position.x
                             if (!fired && !guarded && curPress == null) {
                                 when {
-                                    curUp != null && dy < -swipePx && abs(dy) > abs(dx) -> { buzz(18L, 120); curUp?.invoke(); flash() }
-                                    curDown != null && dy > swipePx && abs(dy) > abs(dx) -> { buzz(18L, 120); curDown?.invoke(); flash() }
+                                    curUp != null && dy < -swipePx && abs(dy) > abs(dx) -> { playCue(HapticCue.SWITCH_CLICK, 0.9f); curUp?.invoke(); flash() }
+                                    curDown != null && dy > swipePx && abs(dy) > abs(dx) -> { playCue(HapticCue.SWITCH_CLICK, 0.9f); curDown?.invoke(); flash() }
                                     !cancelled && inside -> { curTap(); flash() }
+                                    cancelled -> playCue(HapticCue.ACTION_CANCEL, 0.8f)
                                 }
+                            } else if (guarded && !fired && cancelled) {
+                                playCue(HapticCue.ACTION_CANCEL, 0.8f)
                             }
                             break
                         }
@@ -287,7 +307,7 @@ fun DPedal(
 ) {
     val curChange by rememberUpdatedState(onChange)
     val curRel by rememberUpdatedState(relativeDrag)
-    val buzz = LocalBuzz.current
+    val playCue = LocalHapticCue.current
     val blinkP = LocalBlink.current
     val displayVal by animateFloatAsState(
         targetValue = value.coerceIn(0f, 1f),
@@ -327,7 +347,7 @@ fun DPedal(
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    buzz(10L, 70)
+                    playCue(HapticCue.PEDAL_ENGAGE, 0.75f)
                     val travelPx = 88.dp.toPx().coerceAtLeast(size.height * 0.65f)
                     fun eval(y: Float): Float = if (curRel) {
                         PedalMath.mapRelativeDelta(down.position.y, y, travelPx)
@@ -335,14 +355,24 @@ fun DPedal(
                         PedalMath.mapAbsolutePosition(y, size.height.toFloat())
                     }
                     var lastNotch = -1
+                    var hitMax = false
                     fun emit(v: Float) {
                         curChange(v)
                         val notch = (v * 4f).toInt()
                         if (notch != lastNotch && notch > 0) {
                             lastNotch = notch
-                            buzz(8L, 45)
+                            if (v >= 0.97f && !hitMax) {
+                                hitMax = true
+                                playCue(HapticCue.PEDAL_MAX, 0.95f)
+                            } else {
+                                playCue(HapticCue.PEDAL_NOTCH, 0.45f + notch * 0.14f)
+                            }
                         } else if (notch == 0) {
                             lastNotch = 0
+                            hitMax = false
+                        }
+                        if (hot && v > 0.35f) {
+                            playCue(HapticCue.PEDAL_ABS_HOT, 0.8f)
                         }
                     }
                     emit(eval(down.position.y))
@@ -515,6 +545,56 @@ fun DRpmBar(ratio: Float, modifier: Modifier = Modifier) {
     }
 }
 
+/** Bidirectional EV power/regen bar: center 0 point, left emerald REGEN (-320..0 kW), right cyan/amber DRIVE (0..+550 kW). */
+@Composable
+fun DEvPowerBar(powerKw: Int, isRegen: Boolean, modifier: Modifier = Modifier) {
+    val accent = LocalAccent.current
+    val blink = LocalBlink.current
+    val regenFrac = if (powerKw < 0) ((-powerKw) / 320f).coerceIn(0f, 1f) else 0f
+    val driveFrac = if (powerKw > 0) (powerKw / 550f).coerceIn(0f, 1f) else 0f
+    Canvas(modifier = modifier.height(10.dp)) {
+        val leftCells = 6
+        val rightCells = 12
+        val totalCells = leftCells + rightCells
+        val gap = 3.dp.toPx()
+        val segW = ((size.width - gap * (totalCells - 1)) / totalCells).coerceAtLeast(2f)
+        val r = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+        val litLeft = (regenFrac * leftCells + 0.15f).toInt().coerceIn(0, leftCells)
+        val litRight = (driveFrac * rightCells + 0.15f).toInt().coerceIn(0, rightCells)
+
+        for (i in 0 until leftCells) {
+            val distFromZero = leftCells - 1 - i
+            val isLit = distFromZero < litLeft
+            val pulseAlpha = if (isRegen) (0.72f + 0.28f * blink.value) else 0.9f
+            drawRoundRect(
+                color = if (isLit) ConnectedGreen.copy(alpha = pulseAlpha) else CockpitDeep,
+                topLeft = Offset(i * (segW + gap), 0f),
+                size = Size(segW, size.height),
+                cornerRadius = r
+            )
+        }
+        val dividerX = leftCells * (segW + gap) - gap * 0.5f
+        drawLine(TextMuted.copy(alpha = 0.7f), Offset(dividerX, -1f), Offset(dividerX, size.height + 1f), 1.5.dp.toPx())
+
+        for (j in 0 until rightCells) {
+            val idx = leftCells + j
+            val frac = (j + 1) / rightCells.toFloat()
+            val col = when {
+                frac <= 0.65f -> VolvoIceBlue
+                frac <= 0.88f -> accent
+                else -> ScaniaAmber
+            }
+            val isLit = j < litRight
+            drawRoundRect(
+                color = if (isLit) col else CockpitDeep,
+                topLeft = Offset(idx * (segW + gap), 0f),
+                size = Size(segW, size.height),
+                cornerRadius = r
+            )
+        }
+    }
+}
+
 /** Full-screen edge glows. Left/right turn sweeps, redline vignette, cruise top line, active-only emergency stripes. */
 @Composable
 fun DAlertOverlays(
@@ -600,7 +680,7 @@ private suspend fun awaitHoldConfirm(holdMs: Long, onProgress: (Float) -> Unit):
     }
 }
 
-/** Wheel angle button in the dash. Hold to re-centre. Ring pulses green when centred, amber on drift. */
+/** Wheel angle button in the dash. Tap for instant 0 deg zero; hold for Regrip Clutch to reposition hands freely. */
 @Composable
 fun DWheelCenter(
     angleDeg: Float,
@@ -609,36 +689,40 @@ fun DWheelCenter(
     stageLabel: String,
     holdMs: Long,
     onCenter: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isClutchActive: Boolean = false,
+    onRegripClutch: (Boolean) -> Unit = {}
 ) {
-    val buzz = LocalBuzz.current
+    val playCue = LocalHapticCue.current
     val blink = LocalBlink.current
     val accent = LocalAccent.current
     val scope = rememberCoroutineScope()
-    var hold by remember { mutableFloatStateOf(0f) }
+    val curCenter by rememberUpdatedState(onCenter)
+    val curClutch by rememberUpdatedState(onRegripClutch)
     val ringColor = when {
+        isClutchActive -> VolvoIceBlue
         drift -> accent
         centered -> ConnectedGreen
         else -> CockpitBorder
     }
-    val curCenter by rememberUpdatedState(onCenter)
     Box(
         modifier = modifier
             .semantics {
-                contentDescription = "Steering angle %+.1f degrees, hold to center".format(angleDeg)
+                contentDescription = "Steering angle %+.1f degrees, tap to zero, hold for regrip clutch".format(angleDeg)
                 role = Role.Button
             }
             .clip(RoundedCornerShape(14.dp))
-            .background(CockpitDeep)
-            .border(1.dp, if (hold > 0f) accent else CockpitBorder, RoundedCornerShape(14.dp))
+            .background(if (isClutchActive) VolvoIceBlue.copy(alpha = 0.16f) else CockpitDeep)
+            .border(1.dp, if (isClutchActive) VolvoIceBlue else CockpitBorder, RoundedCornerShape(14.dp))
             .pointerInput(holdMs) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val job = scope.launch {
-                        if (awaitHoldConfirm(holdMs) { hold = it }) {
-                            buzz(32L, 210)
-                            curCenter()
-                        }
+                    var clutchEngaged = false
+                    val clutchJob = scope.launch {
+                        delay(230L)
+                        clutchEngaged = true
+                        playCue(HapticCue.SWITCH_CLICK, 0.95f)
+                        curClutch(true)
                     }
                     while (true) {
                         val ev = awaitPointerEvent()
@@ -646,8 +730,14 @@ fun DWheelCenter(
                         if (ch == null || !ch.pressed) break
                         ch.consume()
                     }
-                    job.cancel()
-                    hold = 0f
+                    clutchJob.cancel()
+                    if (clutchEngaged) {
+                        playCue(HapticCue.HOLD_CONFIRM, 0.9f)
+                        curClutch(false)
+                    } else {
+                        playCue(HapticCue.STEER_CENTER, 1.0f)
+                        curCenter()
+                    }
                 }
             },
         contentAlignment = Alignment.Center
@@ -690,17 +780,17 @@ fun DWheelCenter(
             }
             Text("%+.1f\u00B0".format(angleDeg), color = TextBright, fontSize = 10.sp, lineHeight = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                DIcon("center", if (drift) accent else TextMuted, Modifier.size(10.dp), 2f)
-                Text(stageLabel, color = if (drift) accent else TextMuted, fontSize = 8.5.sp, lineHeight = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                val activeCol = if (isClutchActive) VolvoIceBlue else if (drift) accent else TextMuted
+                DIcon("center", activeCol, Modifier.size(10.dp), 2f)
+                Text(if (isClutchActive) "REGRIP" else stageLabel, color = activeCol, fontSize = 8.5.sp, lineHeight = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
             }
         }
-        Canvas(modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).size(12.dp)) {
+        Canvas(modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).size(10.dp)) {
             val st = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
-            if (hold > 0f) {
-                drawArc(CockpitBorder, 0f, 360f, false, style = st)
-                drawArc(accent, -90f, 360f * hold, false, style = st)
+            if (isClutchActive) {
+                drawArc(VolvoIceBlue, 0f, 360f, false, style = st)
             } else {
-                drawArc(TextMuted, -90f, 250f, false, style = st)
+                drawArc(TextMuted.copy(alpha = 0.65f), -90f, 220f, false, style = st)
             }
         }
     }
