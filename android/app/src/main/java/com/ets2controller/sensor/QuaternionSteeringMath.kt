@@ -246,7 +246,7 @@ class StationaryGyroBiasTracker(
      * Updates bias estimate if the phone has remained genuinely still for >= 1.2 s.
      * Returns true if bias was updated.
      */
-    fun update(wx: Float, wy: Float, wz: Float, accelErrorMps2: Float, dtSec: Float): Boolean {
+    fun update(wx: Float, wy: Float, wz: Float, accelErrorMps2: Float, dtSec: Float, gainScale: Float = 1.0f): Boolean {
         val dx = wx - biasX
         val dy = wy - biasY
         val dz = wz - biasZ
@@ -260,9 +260,10 @@ class StationaryGyroBiasTracker(
             return false
         }
         stillDurationSec += dtSec
-        if (stillDurationSec < 1.2f) return false
+        val requiredStillSec = (1.2f / gainScale.coerceIn(0.4f, 2.0f)).coerceIn(0.6f, 2.5f)
+        if (stillDurationSec < requiredStillSec) return false
 
-        val alpha = (dtSec * 1.2f).coerceIn(0.002f, 0.06f)
+        val alpha = (dtSec * 1.2f * gainScale.coerceIn(0.4f, 2.0f)).coerceIn(0.002f, 0.09f)
         biasX += alpha * dx
         biasY += alpha * dy
         biasZ += alpha * dz

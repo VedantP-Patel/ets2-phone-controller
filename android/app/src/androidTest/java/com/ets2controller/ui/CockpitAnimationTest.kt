@@ -13,6 +13,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.down
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -535,5 +536,71 @@ class CockpitAnimationTest {
         composeRule.onNodeWithText("Save & apply").performClick()
         composeRule.mainClock.advanceTimeBy(250L)
         assertEquals("DIESEL", activeSettings.powertrainMode)
+    }
+
+    @Test
+    fun leftHandedPreservesBlinkerSidesLowRangeWarningAndVolumeKeyTuning() {
+        composeRule.mainClock.autoAdvance = false
+        var activeSettings by mutableStateOf(ControllerSettings(leftHanded = true))
+        val telem = TruckTelemetryV2(
+            speedKmh = 58f,
+            routeDistanceKm = 420,
+            rangeKm = 210,
+            evFlags = CockpitProtocol.EV_FLAG_POWERTRAIN_BEV or CockpitProtocol.EV_FLAG_ADBLUE_NONE
+        )
+
+        composeRule.setContent {
+            DesignCockpitScreen(
+                isConnected = true,
+                connectedIp = "127.0.0.1",
+                packetsPerSec = 100,
+                savedManualIp = "127.0.0.1",
+                onSetManualIp = {},
+                rawAngleProvider = { 0f },
+                throttle = 0f,
+                brake = 0f,
+                clutch = 0f,
+                buttonMask = 0L,
+                settings = activeSettings,
+                telemetry = telem,
+                onThrottleChange = {},
+                onBrakeChange = {},
+                onClutchChange = {},
+                onButtonStateChange = { _, _ -> },
+                onPulseBit = {},
+                onCalibrateClick = {},
+                onSaveSettings = { activeSettings = it },
+                onLookChange = { _, _ -> },
+                onTouchSteerChange = {}
+            )
+        }
+
+        // Physical LEFT blinker stays left of RIGHT blinker even when left-handed mirrors pedals!
+        val leftBounds = composeRule.onNodeWithContentDescription("Left").getUnclippedBoundsInRoot()
+        val rightBounds = composeRule.onNodeWithContentDescription("Right").getUnclippedBoundsInRoot()
+        assertTrue("Left blinker must remain on physical left side", leftBounds.left < rightBounds.left)
+
+        val gasBounds = composeRule.onNodeWithContentDescription("GAS pedal").getUnclippedBoundsInRoot()
+        val brakeBounds = composeRule.onNodeWithContentDescription("BRAKE pedal").getUnclippedBoundsInRoot()
+        assertTrue("Left-handed mode mirrors GAS to physical left of BRAKE", gasBounds.left < brakeBounds.left)
+
+        // Range vs Route warning badge renders when remaining range < route distance
+        composeRule.onNodeWithText("LOW 210 km").assertIsDisplayed()
+
+        // Open Tuning -> Controls & safety -> select Zero/Regrip volume key mode & save
+        composeRule.onNodeWithContentDescription("gear").performTouchInput {
+            down(center)
+            advanceEventTime(480L)
+            up()
+        }
+        composeRule.mainClock.advanceTimeBy(350L)
+        composeRule.onNodeWithText("CONTROLS & SAFETY").performClick()
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.onNodeWithText("VOLUME KEYS SHORTCUT").assertIsDisplayed()
+        composeRule.onNodeWithText("Zero/Regrip").performClick()
+        composeRule.mainClock.advanceTimeBy(100L)
+        composeRule.onNodeWithText("Save & apply").performClick()
+        composeRule.mainClock.advanceTimeBy(250L)
+        assertEquals("ZERO_REGRIP", activeSettings.volumeKeyMode)
     }
 }

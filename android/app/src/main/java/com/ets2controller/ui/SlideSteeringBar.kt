@@ -58,6 +58,7 @@ internal fun slideCurve(n: Float, fine: Float = 0.10f): Float {
 fun SlideSteeringBar(
     accentColor: Color,
     halfRangeDeg: Float = 450f,
+    casterSpringStrength: Float = 0f,
     onSteerChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -120,8 +121,9 @@ fun SlideSteeringBar(
                         ch.consume()
                     }
                     dragging = false
+                    val springStiff = Spring.StiffnessMedium + casterSpringStrength.coerceIn(0f, 1f) * 800f
                     scope.launch {
-                        pos.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium))
+                        pos.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = springStiff))
                     }
                 }
             }

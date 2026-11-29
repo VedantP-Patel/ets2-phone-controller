@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
@@ -482,6 +483,7 @@ class UdpCockpitClient(
     @Volatile var lookX: Float = 0f
     @Volatile var lookY: Float = 0f
     @Volatile var coachSmoothMode: Boolean = false
+    @Volatile var controlPort: Int = CockpitProtocol.PORT_CONTROL
 
     private var smoothedThrottle = 0f
     private var smoothedBrake = 0f
@@ -552,11 +554,17 @@ class UdpCockpitClient(
                 if (heldButtonsHi.compareAndSet(cur, next)) break
             }
         }
+        triggerUrgentFlush()
     }
 
     fun triggerPulse(bitIndex: Int, durationMs: Long = 150L) {
         if (bitIndex !in 0..127) return
         pulseExpiryMap[bitIndex] = SystemClock.elapsedRealtime() + durationMs
+        triggerUrgentFlush()
+    }
+
+    fun triggerUrgentFlush() {
+        txThread?.let { LockSupport.unpark(it) }
     }
 
     private fun enqueueUiPacket(pkt: ByteArray) {
@@ -565,6 +573,7 @@ class UdpCockpitClient(
             pendingUiCmds.poll() ?: break
         }
         pendingUiCmds.offer(pkt)
+        triggerUrgentFlush()
     }
 
     fun sendUiCommand(cmd: Byte, arg: Byte = 0) {
@@ -828,9 +837,11 @@ class UdpCockpitClient(
                 val rawGas = throttle.coerceIn(0f, 1f)
                 val rawBrk = brake.coerceIn(0f, 1f)
                 if (coachSmoothMode) {
-                    val maxStep = 0.025f
-                    smoothedThrottle += (rawGas - smoothedThrottle).coerceIn(-maxStep, maxStep)
-                    smoothedBrake += (rawBrk - smoothedBrake).coerceIn(-maxStep * 1.4f, maxStep * 1.4f)
+                    // Passenger-smooth throttle launch, fast pedal release & responsive emergency braking
+                    val gasStep = if (rawGas > smoothedThrottle) 0.035f else 0.22f
+                    val brkStep = if (rawBrk > smoothedBrake) 0.09f else 0.24f
+                    smoothedThrottle += (rawGas - smoothedThrottle).coerceIn(-gasStep, gasStep)
+                    smoothedBrake += (rawBrk - smoothedBrake).coerceIn(-brkStep, brkStep)
                 } else {
                     smoothedThrottle = rawGas
                     smoothedBrake = rawBrk
@@ -868,7 +879,7 @@ class UdpCockpitClient(
                             tcp = Socket().apply {
                                 tcpNoDelay = true
                                 soTimeout = 250
-                                connect(InetSocketAddress(target, PORT_CONTROL), 250)
+                                connect(InetSocketAddress(target, controlPort.coerceIn(1024, 65535)), 250)
                             }
                             activeTcpSocket.set(tcp)
                         } catch (_: Exception) {
@@ -892,13 +903,14 @@ class UdpCockpitClient(
                 } else {
                     activeTcpSocket.get()?.let { closeTcpSocket(it) }
                     if (host != null) {
+                        val destPort = controlPort.coerceIn(1024, 65535)
                         try {
                             pkt.address = host
-                            pkt.port = PORT_CONTROL
+                            pkt.port = destPort
                             socket.send(pkt)
                             while (true) {
                                 val cmdBytes = pendingUiCmds.poll() ?: break
-                                socket.send(DatagramPacket(cmdBytes, cmdBytes.size, host, PORT_CONTROL))
+                                socket.send(DatagramPacket(cmdBytes, cmdBytes.size, host, destPort))
                             }
                             ppsCounter++
                         } catch (_: Exception) {}
@@ -906,10 +918,11 @@ class UdpCockpitClient(
 
                     if (!telemetryAlive && (loopStart - lastProbeMs) > 1200L) {
                         lastProbeMs = loopStart
+                        val probePort = controlPort.coerceIn(1024, 65535)
                         for (candidate in getDiscoveryCandidates()) {
                             try {
                                 pkt.address = candidate
-                                pkt.port = PORT_CONTROL
+                                pkt.port = probePort
                                 socket.send(pkt)
                             } catch (_: Exception) {}
                         }
@@ -925,7 +938,7 @@ class UdpCockpitClient(
 
                 val elapsed = SystemClock.elapsedRealtime() - loopStart
                 if (elapsed < 10L) {
-                    try { Thread.sleep(10L - elapsed) } catch (_: InterruptedException) {}
+                    LockSupport.parkNanos((10L - elapsed) * 1_000_000L)
                 }
             }
             activeTcpSocket.get()?.let { closeTcpSocket(it) }

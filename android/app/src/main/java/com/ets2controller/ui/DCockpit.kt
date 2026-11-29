@@ -128,7 +128,8 @@ fun DesignCockpitScreen(
     isClutchEngaged: Boolean = false,
     isBiasSampling: Boolean = false,
     onRegripClutchChange: (Boolean) -> Unit = {},
-    onSampleBiasClick: () -> Unit = {}
+    onSampleBiasClick: () -> Unit = {},
+    onPreviewSettings: (ControllerSettings) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -207,10 +208,6 @@ fun DesignCockpitScreen(
     val speed = speedDisplay.speed
     val limit = speedDisplay.limit
     val overspeed = speedDisplay.overspeed
-    val rawAngle = if (mode == SteerMode.GYRO) rawAngleProvider() else padNorm * 45f
-    val angle = ((rawAngle + 180f).mod(360f)) - 180f
-    val centered = abs(angle) < 1.2f
-    val drift = mode == SteerMode.GYRO && t.speedKmh > 35f && abs(angle) in 4f..14f && recenterLabel == "CENTER"
     val parkWarn = t.isParkBrake && t.speedKmh > 3f
     val gearText = when {
         t.gear == 0 -> "N"
@@ -235,7 +232,7 @@ fun DesignCockpitScreen(
     val layoutDir = LocalLayoutDirection.current
     val cutoutPad = WindowInsets.displayCutout.asPaddingValues()
     val safePad = WindowInsets.safeDrawing.asPaddingValues()
-    val userEdge = maxOf(12, settings.edgeGuardDp).dp
+    val userEdge = maxOf(8, settings.edgeGuardDp).dp
     val leftEdge = maxOf(cutoutPad.calculateLeftPadding(layoutDir), safePad.calculateLeftPadding(layoutDir), userEdge)
     val rightEdge = maxOf(cutoutPad.calculateRightPadding(layoutDir), safePad.calculateRightPadding(layoutDir), userEdge)
     val topPad = maxOf(8.dp, cutoutPad.calculateTopPadding())
@@ -289,9 +286,10 @@ fun DesignCockpitScreen(
             val colGap = if (isNarrow) 8.dp else 10.dp
             val bodyH = (availH - topBarH - 8.dp).coerceAtLeast(200.dp)
             val sideW = (availW * 0.23f).coerceIn(154.dp, 224.dp)
-            val rowH = (bodyH * 0.175f * settings.controlScale).coerceIn(42.dp, 62.dp)
-            val turnH = (bodyH * 0.18f).coerceIn(44.dp, 60.dp)
-            val slideH = (bodyH * 0.21f).coerceIn(54.dp, 74.dp)
+            val rowH = (bodyH * 0.175f * settings.controlScale).coerceIn(40.dp, 64.dp)
+            val turnH = (bodyH * 0.18f * settings.controlScale).coerceIn(40.dp, 64.dp)
+            val slideH = (bodyH * 0.21f * settings.controlScale).coerceIn(50.dp, 78.dp)
+            val focusLockMenu = settings.driveFocusLock && t.speedKmh > 15f
 
             Column(
                 modifier = Modifier.fillMaxSize().padding(start = leftEdge, end = rightEdge, top = topPad, bottom = bottomPad),
@@ -319,9 +317,11 @@ fun DesignCockpitScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            val dot by rememberInfiniteTransition(label = "linkDot").animateFloat(
-                                0.3f, 1f, infiniteRepeatable(tween(1000), RepeatMode.Reverse), label = "linkDotA"
-                            )
+                            val dot = if (!settings.reduceMotion && isConnected) {
+                                rememberInfiniteTransition(label = "linkDot").animateFloat(
+                                    0.3f, 1f, infiniteRepeatable(tween(1000), RepeatMode.Reverse), label = "linkDotA"
+                                ).value
+                            } else 1f
                             Box(
                                 Modifier.size(8.dp).clip(CircleShape)
                                     .background((if (isConnected) ConnectedGreen else DisconnectedRed).copy(alpha = if (isConnected) dot else blink.value))
@@ -406,13 +406,14 @@ fun DesignCockpitScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                         DModeSwitch(mode, accent, topBarH, isNarrow) { setMode(it) }
                         DTile("", "dpad", Modifier.size(42.dp, topBarH), tint = CruiseSkyBlue, iconSize = 17.dp, onTap = { showUiNav = true })
-                        DTile("", "data", Modifier.size(42.dp, topBarH), iconSize = 17.dp, onTap = { showData = true })
-                        DTile("", "more", Modifier.size(42.dp, topBarH), tint = accent, iconSize = 18.dp, onTap = { showMore = true })
+                        DTile("", "data", Modifier.size(42.dp, topBarH), guarded = focusLockMenu, holdMs = holdMs, iconSize = 17.dp, onTap = { showData = true })
+                        DTile("", "more", Modifier.size(42.dp, topBarH), guarded = focusLockMenu, holdMs = holdMs, tint = accent, iconSize = 18.dp, onTap = { showMore = true })
                         DTile("", "gear", Modifier.size(42.dp, topBarH), guarded = true, holdMs = holdMs, iconSize = 17.dp, onTap = { showTuning = true })
                     }
                 }
 
                 // ---------------- BODY ----------------
+                val halfLockDeg = (settings.wheelDegreesRange / 2f).coerceAtLeast(180f)
                 val dash: @Composable (Modifier, Boolean) -> Unit = { m, compact ->
                     Dash(
                         modifier = m, compact = compact, banner = banner, limit = limit, speed = speed,
@@ -426,8 +427,10 @@ fun DesignCockpitScreen(
                         gear = gearText, rpmRatio = maxOf(rpmRatio, startSweep), overspeed = overspeed,
                         rpmText = "%,d".format(t.engineRpm.roundToInt()), shake = isRedline || overspeed,
                         speedColor = if (overspeed || isRedline) BrakePedalRed else TextBright,
-                        showWheel = mode == SteerMode.GYRO, angle = angle, centered = centered, drift = drift,
-                        recenterLabel = if (drift) "DRIFT?" else recenterLabel, holdMs = holdMs,
+                        showWheel = mode == SteerMode.GYRO,
+                        angleProvider = { if (mode == SteerMode.GYRO) rawAngleProvider() else padNorm * halfLockDeg },
+                        speedKmh = t.speedKmh,
+                        recenterLabel = recenterLabel, holdMs = holdMs,
                         onCenter = {
                             onCalibrateClick()
                             recenterJob?.cancel()
@@ -473,11 +476,11 @@ fun DesignCockpitScreen(
                         DTile("Hazard", "hazard", Modifier.weight(1f).fillMaxHeight(), tint = SoftRed, borderTint = SoftRed,
                             ts = if (t.isHazard) TS.PULSE else TS.NONE, flashKey = t.isHazard, guarded = settings.hazardNeedsHold, holdMs = holdMs, slideOffCancel = slideOff, onTap = { pulse(3) })
                         DTile("Park", "park", Modifier.weight(1f).fillMaxHeight(), tint = SoftRed,
-                            ts = if (parkWarn) TS.PULSE else if (t.isParkBrake) TS.LATCHED else TS.NONE, flashKey = t.isParkBrake, guarded = true, holdMs = holdMs, onTap = { pulse(6) })
+                            ts = if (parkWarn) TS.PULSE else if (t.isParkBrake) TS.LATCHED else TS.NONE, flashKey = t.isParkBrake, guarded = true, holdMs = holdMs, slideOffCancel = slideOff, onTap = { pulse(6) })
                         DTile(if (isEv) "Motor" else "Engine", if (isEv) "flash" else "engine", Modifier.weight(1f).fillMaxHeight(), tint = ConnectedGreen,
-                            ts = if (t.isTractionMotorActive) TS.LATCHED else TS.NONE, flashKey = t.isTractionMotorActive, guarded = true, holdMs = holdMs, onTap = { pulse(1) })
+                            ts = if (t.isTractionMotorActive) TS.LATCHED else TS.NONE, flashKey = t.isTractionMotorActive, guarded = true, holdMs = holdMs, slideOffCancel = slideOff, onTap = { pulse(1) })
                         DTile("Trailer", "trailer", Modifier.weight(1f).fillMaxHeight(),
-                            ts = if ((t.safetyFlags and 1) != 0) TS.LATCHED else TS.NONE, flashKey = (t.safetyFlags and 1), guarded = true, holdMs = holdMs, onTap = { pulse(20) })
+                            ts = if ((t.safetyFlags and 1) != 0) TS.LATCHED else TS.NONE, flashKey = (t.safetyFlags and 1), guarded = true, holdMs = holdMs, slideOffCancel = slideOff, onTap = { pulse(20) })
                         DTile("Diff lock", "lock", Modifier.weight(1f).fillMaxHeight(),
                             ts = if (t.isDiffLock) TS.LATCHED else TS.NONE, flashKey = t.isDiffLock, slideOffCancel = slideOff, onTap = { pulse(18) })
                     }
@@ -544,18 +547,19 @@ fun DesignCockpitScreen(
                 Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(colGap)) {
                     when (mode) {
                         SteerMode.GYRO -> {
-                            val leftCol: @Composable RowScope.() -> Unit = {
+                            val leftSideControls: @Composable RowScope.(Boolean) -> Unit = { isPhysicalLeft ->
+                                val blinkerTile = if (isPhysicalLeft) turnLeft else turnRight
                                 Column(Modifier.width(sideW).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (settings.ergonomicLayout) {
                                         lightsPair(Modifier.fillMaxWidth().height(rowH))
-                                        turnLeft(Modifier.fillMaxWidth().height(turnH))
+                                        blinkerTile(Modifier.fillMaxWidth().height(turnH))
                                         horn(Modifier.fillMaxWidth().height(rowH))
                                         Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             brakePedal(Modifier.weight(1f).fillMaxHeight())
                                             if (!isAuto) clutchPedal(Modifier.width(50.dp).fillMaxHeight())
                                         }
                                     } else {
-                                        turnLeft(Modifier.fillMaxWidth().height(turnH))
+                                        blinkerTile(Modifier.fillMaxWidth().height(turnH))
                                         horn(Modifier.fillMaxWidth().height(rowH))
                                         lightsPair(Modifier.fillMaxWidth().height(rowH))
                                         Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -577,27 +581,33 @@ fun DesignCockpitScreen(
                                     guardedRow(Modifier.fillMaxWidth().height(rowH))
                                 }
                             }
-                            val rightCol: @Composable RowScope.() -> Unit = {
+                            val rightSideControls: @Composable RowScope.(Boolean) -> Unit = { isPhysicalLeft ->
+                                val blinkerTile = if (isPhysicalLeft) turnLeft else turnRight
                                 Column(Modifier.width(sideW).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (settings.ergonomicLayout) {
                                         cruiseRow(Modifier.fillMaxWidth().height(rowH))
-                                        turnRight(Modifier.fillMaxWidth().height(turnH))
+                                        blinkerTile(Modifier.fillMaxWidth().height(turnH))
                                         shift(Modifier.fillMaxWidth().height(rowH))
                                     } else {
-                                        turnRight(Modifier.fillMaxWidth().height(turnH))
+                                        blinkerTile(Modifier.fillMaxWidth().height(turnH))
                                         shift(Modifier.fillMaxWidth().height(rowH))
                                         cruiseRow(Modifier.fillMaxWidth().height(rowH))
                                     }
                                     gasPedal(Modifier.fillMaxWidth().weight(1f))
                                 }
                             }
-                            if (settings.leftHanded) { rightCol(); centerCol(); leftCol() } else { leftCol(); centerCol(); rightCol() }
+                            if (settings.leftHanded) {
+                                rightSideControls(true); centerCol(); leftSideControls(false)
+                            } else {
+                                leftSideControls(true); centerCol(); rightSideControls(false)
+                            }
                         }
                         SteerMode.PAD -> {
-                            val leftCol: @Composable RowScope.() -> Unit = {
+                            val padSide: @Composable RowScope.(Boolean) -> Unit = { isPhysicalLeft ->
+                                val blinkerTile = if (isPhysicalLeft) turnLeft else turnRight
                                 Column(Modifier.width(sideW).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    turnLeft(Modifier.fillMaxWidth().height(turnH))
-                                    PadWheel(padNorm, accent, Modifier.fillMaxWidth().weight(1f)) { n ->
+                                    blinkerTile(Modifier.fillMaxWidth().height(turnH))
+                                    PadWheel(halfLockDeg, settings.casterSpringStrength, accent, Modifier.fillMaxWidth().weight(1f)) { n ->
                                         padNorm = n
                                         onTouchSteerChange(n)
                                         onLookChange(n * 0.25f, 0f)
@@ -620,13 +630,14 @@ fun DesignCockpitScreen(
                                     guardedRow(Modifier.fillMaxWidth().height(rowH))
                                 }
                             }
-                            val rightCol: @Composable RowScope.() -> Unit = {
+                            val pedalsSide: @Composable RowScope.(Boolean) -> Unit = { isPhysicalLeft ->
+                                val blinkerTile = if (isPhysicalLeft) turnLeft else turnRight
                                 Column(Modifier.width(sideW).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (settings.ergonomicLayout) {
                                         cruiseRow(Modifier.fillMaxWidth().height(rowH))
-                                        turnRight(Modifier.fillMaxWidth().height(turnH))
+                                        blinkerTile(Modifier.fillMaxWidth().height(turnH))
                                     } else {
-                                        turnRight(Modifier.fillMaxWidth().height(turnH))
+                                        blinkerTile(Modifier.fillMaxWidth().height(turnH))
                                         cruiseRow(Modifier.fillMaxWidth().height(rowH))
                                     }
                                     Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -635,23 +646,28 @@ fun DesignCockpitScreen(
                                     }
                                 }
                             }
-                            if (settings.leftHanded) { rightCol(); centerCol(); leftCol() } else { leftCol(); centerCol(); rightCol() }
+                            if (settings.leftHanded) {
+                                pedalsSide(true); centerCol(); padSide(false)
+                            } else {
+                                padSide(true); centerCol(); pedalsSide(false)
+                            }
                         }
                         SteerMode.SLIDE -> {
-                            val main: @Composable RowScope.() -> Unit = {
+                            val main: @Composable RowScope.(Boolean) -> Unit = { isPhysicalLeft ->
+                                val blinkerTile = if (isPhysicalLeft) turnLeft else turnRight
                                 Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Column(Modifier.width((sideW * 0.92f).coerceAtLeast(146.dp)).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             if (settings.ergonomicLayout) {
                                                 lightsPair(Modifier.fillMaxWidth().weight(1f))
-                                                turnLeft(Modifier.fillMaxWidth().weight(1f))
+                                                blinkerTile(Modifier.fillMaxWidth().weight(1f))
                                                 Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                     DTile("Horn", "horn", Modifier.weight(1f).fillMaxHeight(), tint = accent, borderTint = accent, onPressChanged = { onButtonStateChange(0, it) })
                                                     wipers(Modifier.weight(1f).fillMaxHeight())
                                                 }
                                                 shift(Modifier.fillMaxWidth().weight(1f))
                                             } else {
-                                                turnLeft(Modifier.fillMaxWidth().weight(1f))
+                                                blinkerTile(Modifier.fillMaxWidth().weight(1f))
                                                 lightsPair(Modifier.fillMaxWidth().weight(1f))
                                                 Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                     DTile("Horn", "horn", Modifier.weight(1f).fillMaxHeight(), tint = accent, borderTint = accent, onPressChanged = { onButtonStateChange(0, it) })
@@ -671,18 +687,21 @@ fun DesignCockpitScreen(
                                     }
                                     SlideSteeringBar(
                                         accentColor = accent,
+                                        halfRangeDeg = halfLockDeg,
+                                        casterSpringStrength = settings.casterSpringStrength,
                                         onSteerChange = { s -> padNorm = s; onTouchSteerChange(s) },
                                         modifier = Modifier.fillMaxWidth().height(slideH)
                                     )
                                 }
                             }
-                            val rightCol: @Composable RowScope.() -> Unit = {
+                            val pedalsSide: @Composable RowScope.(Boolean) -> Unit = { isPhysicalLeft ->
+                                val blinkerTile = if (isPhysicalLeft) turnLeft else turnRight
                                 Column(Modifier.width(sideW).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (settings.ergonomicLayout) {
                                         cruiseRow(Modifier.fillMaxWidth().height(rowH))
-                                        turnRight(Modifier.fillMaxWidth().height(turnH))
+                                        blinkerTile(Modifier.fillMaxWidth().height(turnH))
                                     } else {
-                                        turnRight(Modifier.fillMaxWidth().height(turnH))
+                                        blinkerTile(Modifier.fillMaxWidth().height(turnH))
                                         cruiseRow(Modifier.fillMaxWidth().height(rowH))
                                     }
                                     Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -691,17 +710,25 @@ fun DesignCockpitScreen(
                                     }
                                 }
                             }
-                            if (settings.leftHanded) { rightCol(); main() } else { main(); rightCol() }
+                            if (settings.leftHanded) {
+                                pedalsSide(true); main(false)
+                            } else {
+                                main(true); pedalsSide(false)
+                            }
                         }
                     }
                 }
             }
 
             DAlertOverlays(
-                left = t.isLeftBlinker || t.isHazard, right = t.isRightBlinker || t.isHazard,
-                redline = isRedline, cruise = t.isCruiseActive,
+                left = t.isLeftBlinker || t.isHazard,
+                right = t.isRightBlinker || t.isHazard,
+                redline = isRedline,
+                cruise = t.isCruiseActive,
                 emergency = t.isLowAir && t.airPressureBar < 2f,
-                brake = brake
+                brakeProvider = { brake },
+                overspeed = overspeed,
+                lowEnergyWarn = (isEv && t.isScsLowEnergyWarn) || (!isEv && t.fuelPercent in 1..15)
             )
 
             // Quick dock handle: sits completely inside bottomPad below guardedRow (zero overlap with Engine tile)
@@ -807,11 +834,12 @@ fun DesignCockpitScreen(
                     savedManualIp = savedManualIp, onSetManualIp = onSetManualIp,
                     sensorTierLabel = sensorTierLabel,
                     postureLabel = postureLabel,
-                    liveAngleDeg = angle,
+                    liveAngleProvider = rawAngleProvider,
                     estimatedBiasDegPerSec = estimatedBiasDegPerSec,
                     isBiasSampling = isBiasSampling,
                     onZeroCenterNow = onCalibrateClick,
-                    onSampleBias = onSampleBiasClick
+                    onSampleBias = onSampleBiasClick,
+                    onPreviewSettings = onPreviewSettings
                 )
             }
             AnimatedVisibility(visible = showConn, enter = overlayEnter, exit = overlayExit) {
@@ -1011,7 +1039,13 @@ private fun WipersTile(modifier: Modifier, active: Boolean, ctx: TileCtx, onTap:
 
 /** Circular thumb steering pad: slide anywhere, shows touch anchor ring, springs back to zero. */
 @Composable
-private fun PadWheel(norm: Float, accent: Color, modifier: Modifier, onSteer: (Float) -> Unit) {
+private fun PadWheel(
+    halfRangeDeg: Float,
+    casterSpringStrength: Float,
+    accent: Color,
+    modifier: Modifier,
+    onSteer: (Float) -> Unit
+) {
     val anim = remember { Animatable(0f) }
     var anchor by remember { mutableStateOf<Offset?>(null) }
     val scope = rememberCoroutineScope()
@@ -1034,7 +1068,25 @@ private fun PadWheel(norm: Float, accent: Color, modifier: Modifier, onSteer: (F
         }
     }
     DCard(
-        modifier = modifier.padDrag(scope, anim) { anchor = it },
+        modifier = modifier.pointerInput(casterSpringStrength) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val x0 = down.position.x
+                anchor = down.position
+                val halfW = (size.width / 2f).coerceAtLeast(1f)
+                while (true) {
+                    val ev = awaitPointerEvent()
+                    val ch = ev.changes.firstOrNull { it.id == down.id }
+                    if (ch == null || !ch.pressed) break
+                    val n = ((ch.position.x - x0) / halfW).coerceIn(-1f, 1f)
+                    scope.launch { anim.snapTo(n) }
+                    ch.consume()
+                }
+                anchor = null
+                val springStiff = Spring.StiffnessMedium + casterSpringStrength.coerceIn(0f, 1f) * 800f
+                scope.launch { anim.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = springStiff)) }
+            }
+        },
         borderColor = if (anchor != null) accent else CockpitBorderStrong
     ) {
         val steer = slideCurve(anim.value)
@@ -1075,7 +1127,7 @@ private fun PadWheel(norm: Float, accent: Color, modifier: Modifier, onSteer: (F
                 drawCircle(TextBright.copy(alpha = 0.55f), 3.dp.toPx(), localA)
             }
         }
-        Text("%+d\u00B0".format((steer * 450f).roundToInt()), color = TextBright, fontSize = 22.sp,
+        Text("%+d\u00B0".format((steer * halfRangeDeg).roundToInt()), color = TextBright, fontSize = 22.sp,
             fontWeight = FontWeight.Black, modifier = Modifier.align(Alignment.Center))
         Text("SLIDE ANYWHERE \u00B7 SPRINGS TO 0", color = TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Medium,
             letterSpacing = 0.6.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp))
@@ -1085,8 +1137,8 @@ private fun PadWheel(norm: Float, accent: Color, modifier: Modifier, onSteer: (F
 @Composable
 private fun Dash(
     modifier: Modifier, compact: Boolean, banner: Banner?, limit: Int, speed: Int, speedUnit: String, gear: String,
-    rpmRatio: Float, overspeed: Boolean, rpmText: String, shake: Boolean, speedColor: Color, showWheel: Boolean, angle: Float,
-    centered: Boolean, drift: Boolean, recenterLabel: String, holdMs: Long, onCenter: () -> Unit,
+    rpmRatio: Float, overspeed: Boolean, rpmText: String, shake: Boolean, speedColor: Color, showWheel: Boolean,
+    angleProvider: () -> Float, speedKmh: Float, recenterLabel: String, holdMs: Long, onCenter: () -> Unit,
     air: Float, airWarn: Boolean, fuel: Int, adblue: Int, brakeTemp: Int,
     routeDistKm: Int = 0, routeTimeMin: Int = 0, speedUnitMph: Boolean = false,
     onPeekChange: (Float) -> Unit = {},
@@ -1226,7 +1278,17 @@ private fun Dash(
                 }
             }
             Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                if (showWheel) DWheelCenter(angle, centered, drift, recenterLabel, holdMs, onCenter, Modifier.size(76.dp), isClutchEngaged, onRegripClutchChange)
+                if (showWheel) DWheelCenter(
+                    stageLabel = recenterLabel,
+                    holdMs = holdMs,
+                    onCenter = onCenter,
+                    modifier = Modifier.size(76.dp),
+                    isClutchActive = isClutchEngaged,
+                    onRegripClutch = onRegripClutchChange,
+                    angleProvider = angleProvider,
+                    isGyroMode = true,
+                    speedKmh = speedKmh
+                )
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onCycleUnit).padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1247,12 +1309,16 @@ private fun Dash(
                 ) {
                     AnimatedContent(
                         targetState = gear,
-                        transitionSpec = { (slideInVertically { it } + fadeIn()) togetherWith (slideOutVertically { -it } + fadeOut()) },
+                        transitionSpec = {
+                            if (reduceMotion) EnterTransition.None togetherWith ExitTransition.None
+                            else (slideInVertically { it } + fadeIn()) togetherWith (slideOutVertically { -it } + fadeOut())
+                        },
                         label = "gearRoll"
                     ) { g ->
                         Text(g, color = if (gearFlash > 0.4f) DarkBackground else accent, fontSize = if (compact) 15.sp else 18.sp, fontWeight = FontWeight.Black)
                     }
                 }
+                val lowRangeForRoute = routeDistKm > 0 && rangeKm in 1 until routeDistKm
                 if (compact) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.End) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1262,7 +1328,7 @@ private fun Dash(
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (isEv || hasNoAdblue) {
                                 val rngShown = if (speedUnitMph) (rangeKm * 0.621371f).roundToInt() else rangeKm
-                                readoutItem("flash", if (rangeKm > 0) "$rngShown $routeUnit" else "--", false)
+                                readoutItem("flash", if (rangeKm > 0) "$rngShown $routeUnit" else "--", lowRangeForRoute)
                             } else {
                                 readoutItem("drop", "$adblue%", adblue <= 15)
                             }
@@ -1284,6 +1350,7 @@ private fun Dash(
                     }
                 }
             } else {
+                val lowRangeForRoute = routeDistKm > 0 && rangeKm in 1 until routeDistKm
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         if (isEv) {
@@ -1301,7 +1368,7 @@ private fun Dash(
                         readoutItem(if (isEv) "battery" else "fuel", "$fuel%", fuel <= 15)
                         if (isEv || hasNoAdblue) {
                             val rngShown = if (speedUnitMph) (rangeKm * 0.621371f).roundToInt() else rangeKm
-                            readoutItem("flash", if (rangeKm > 0) "$rngShown $routeUnit" else "--", false)
+                            readoutItem("flash", if (rangeKm > 0) (if (lowRangeForRoute) "LOW $rngShown $routeUnit" else "$rngShown $routeUnit") else "--", lowRangeForRoute)
                         } else {
                             readoutItem("drop", "$adblue%", adblue <= 15)
                         }

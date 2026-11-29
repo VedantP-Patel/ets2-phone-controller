@@ -297,10 +297,10 @@ class CockpitHapticEngine(context: Context) {
         }
         prevBusStage = telem.busStageCurrent
 
-        // 4. Turn signal relay tick (opt-in)
+        // 4. Turn signal relay tick (continuous flash cadence when opt-in enabled)
         val blinkNow = telem.isLeftBlinker || telem.isRightBlinker || telem.isHazard
-        if (blinkNow && !prevBlinkActive) {
-            play(HapticCue.BLINKER_RELAY, 0.6f)
+        if (blinkNow) {
+            play(HapticCue.BLINKER_RELAY, if (!prevBlinkActive) 0.7f else 0.52f)
         }
         prevBlinkActive = blinkNow
 
@@ -375,7 +375,8 @@ class CockpitHapticEngine(context: Context) {
         }
 
         // Tier 2: Variable-amplitude motor
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        // Use predefined OEM effects only when near nominal strength (0.8) so Haptic strength slider meaningfully scales amplitude.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && abs(strength - 0.8f) <= 0.08f) {
             val predefined = when (cue) {
                 HapticCue.UI_TICK, HapticCue.HOLD_PROGRESS, HapticCue.PEDAL_ENGAGE,
                 HapticCue.PEDAL_NOTCH, HapticCue.STEER_NOTCH, HapticCue.TRACKPAD_MOVE,

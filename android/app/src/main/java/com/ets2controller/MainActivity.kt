@@ -4,6 +4,8 @@ import android.content.pm.ActivityInfo
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -31,6 +33,10 @@ import com.ets2controller.network.TruckTelemetryV2
 import com.ets2controller.network.UdpCockpitClient
 import com.ets2controller.sensor.SteeringManager
 import com.ets2controller.ui.DesignCockpitScreen
+import com.ets2controller.ui.isContinentalMetricLimit
+import com.ets2controller.ui.isInUkMapArea
+import com.ets2controller.ui.isUkImperialLimit
+import com.ets2controller.ui.resolveSpeedDisplay
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -48,7 +54,13 @@ class MainActivity : ComponentActivity() {
     @Volatile private var liveSpeedSens: Float = 0.4f
     @Volatile private var liveCoachMode: Boolean = false
     @Volatile private var livePowertrainMode: String = "AUTO"
+    @Volatile private var liveInvertSteering: Boolean = false
+    @Volatile private var liveBrakeWins: Boolean = true
+    @Volatile private var liveVolumeKeyMode: String = "OFF"
+    @Volatile private var liveSpeedUnitMode: String = "AUTO"
+    @Volatile private var liveUkAreaLatched: Boolean = false
     @Volatile private var latestSchedSnapshot: TripSchedule = TripSchedule()
+    private var volDownDidRegrip: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -89,21 +101,24 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val view = LocalView.current
+            var settings by remember { mutableStateOf(steeringManager.settings) }
             SideEffect {
+                val edgeGuardDp = settings.edgeGuardDp
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     view.doOnLayout {
                         val w = it.width
                         val h = it.height
+                        val guardPx = ((edgeGuardDp + 36) * resources.displayMetrics.density).toInt()
+                            .coerceIn((w * 0.14f).toInt(), (w * 0.30f).toInt())
                         it.systemGestureExclusionRects = listOf(
-                            Rect(0, (h * 0.45f).toInt(), (w * 0.28f).toInt(), h),
-                            Rect((w * 0.72f).toInt(), (h * 0.45f).toInt(), w, h)
+                            Rect(0, (h * 0.40f).toInt(), guardPx, h),
+                            Rect(w - guardPx, (h * 0.40f).toInt(), w, h)
                         )
                     }
                 }
             }
 
             MaterialTheme(colorScheme = darkColorScheme()) {
-                var settings by remember { mutableStateOf(steeringManager.settings) }
                 LaunchedEffect(settings.orientationMode) {
                     applyOrientationMode(settings.orientationMode)
                 }
@@ -116,6 +131,11 @@ class MainActivity : ComponentActivity() {
                 }
                 LaunchedEffect(settings) {
                     hapticEngine.settings = settings
+                    liveInvertSteering = settings.invertSteering
+                    liveBrakeWins = settings.brakeWins
+                    liveVolumeKeyMode = settings.volumeKeyMode
+                    liveSpeedUnitMode = settings.speedUnitMode
+                    udpClient?.controlPort = settings.serverPort
                 }
                 val radioScope = rememberCoroutineScope()
                 var isConnected by remember { mutableStateOf(false) }
@@ -153,9 +173,19 @@ class MainActivity : ComponentActivity() {
                     liveSpeedSens = steeringManager.settings.speedSensitivity
                     liveCoachMode = steeringManager.settings.coachMode
                     livePowertrainMode = steeringManager.settings.powertrainMode
+                    liveInvertSteering = steeringManager.settings.invertSteering
+                    liveBrakeWins = steeringManager.settings.brakeWins
+                    liveVolumeKeyMode = steeringManager.settings.volumeKeyMode
+                    liveSpeedUnitMode = steeringManager.settings.speedUnitMode
                     var prevGear = telemetry.gear
                     var prevPark = telemetry.isParkBrake
                     var prevMotorActive = telemetry.isTractionMotorActive
+                    var prevCruiseActive = telemetry.isCruiseActive
+                    var prevOverspeedAudio = false
+                    var lastOverspeedPingMs = 0L
+                    var prevLowWarnAudio = false
+                    var lastWarnAudioMs = 0L
+                    var prevShiftCueAudio = false
                     var hadFirstTelem = false
                     var prevBusDetected: Boolean? = null
                     var latestTelem = telemetry
@@ -165,15 +195,42 @@ class MainActivity : ComponentActivity() {
                         onTelemetryUpdate = { telem ->
                             val schedSnap = latestSchedSnapshot
                             val isEvNow = resolveIsElectricVehicle(livePowertrainMode, telem, schedSnap)
+                            if (isInUkMapArea(telem.worldX, telem.worldZ) || isUkImperialLimit(telem.speedLimitKmh)) {
+                                liveUkAreaLatched = true
+                            } else if (isContinentalMetricLimit(telem.speedLimitKmh) && !isInUkMapArea(telem.worldX, telem.worldZ)) {
+                                liveUkAreaLatched = false
+                            }
+                            val spdNow = resolveSpeedDisplay(liveSpeedUnitMode, telem, liveUkAreaLatched)
+                            val nowMs = SystemClock.elapsedRealtime()
+                            val isManualBox = (telem.safetyFlags and (1 shl 5)) == 0
+                            val shiftCueNow = !isEvNow && isManualBox && telem.maxRpm > 100f && (telem.engineRpm / telem.maxRpm) > 0.86f
+                            val lowWarnNow = telem.isLowAir ||
+                                (telem.airPressureBar < 4.5f && telem.isTractionMotorActive) ||
+                                (isEvNow && telem.isScsLowEnergyWarn)
+
                             if (hadFirstTelem) {
                                 if (!isEvNow && telem.gear != prevGear) audioSynth.playShifterThunk()
                                 if (isEvNow && telem.isTractionMotorActive && !prevMotorActive) audioSynth.playEvReadyChime()
                                 if (prevPark && !telem.isParkBrake) audioSynth.playAirBrakeHiss()
+                                if (telem.isCruiseActive != prevCruiseActive) audioSynth.playCruiseTone(telem.isCruiseActive)
+                                if (spdNow.overspeed && (!prevOverspeedAudio || (nowMs - lastOverspeedPingMs) >= 7000L)) {
+                                    lastOverspeedPingMs = nowMs
+                                    audioSynth.playOverspeedPing()
+                                }
+                                if (lowWarnNow && (!prevLowWarnAudio || (nowMs - lastWarnAudioMs) >= 8500L)) {
+                                    lastWarnAudioMs = nowMs
+                                    audioSynth.playWarningChirp()
+                                }
+                                if (shiftCueNow && !prevShiftCueAudio) audioSynth.playShiftPip()
                             }
                             hadFirstTelem = true
                             prevGear = telem.gear
                             prevPark = telem.isParkBrake
                             prevMotorActive = telem.isTractionMotorActive
+                            prevCruiseActive = telem.isCruiseActive
+                            prevOverspeedAudio = spdNow.overspeed
+                            prevLowWarnAudio = lowWarnNow
+                            prevShiftCueAudio = shiftCueNow
                             latestTelem = telem
 
                             steeringManager.currentSpeedKmh = telem.speedKmh
@@ -210,7 +267,7 @@ class MainActivity : ComponentActivity() {
                         onHapticPulse = { large, small ->
                             val tSnapshot = latestTelem
                             val isEvSnapshot = resolveIsElectricVehicle(livePowertrainMode, tSnapshot, latestSchedSnapshot)
-                            val isOverspeed = tSnapshot.speedLimitKmh > 1.0f && tSnapshot.speedKmh > (tSnapshot.speedLimitKmh + 5.0f)
+                            val isOverspeed = resolveSpeedDisplay(liveSpeedUnitMode, tSnapshot, liveUkAreaLatched).overspeed
                             val active = hapticEngine.onTelemetryFrame(
                                 telem = tSnapshot,
                                 rumbleLarge = large,
@@ -250,11 +307,13 @@ class MainActivity : ComponentActivity() {
                         }
                     ).apply {
                         coachSmoothMode = settings.coachMode
+                        controlPort = settings.serverPort
                         steeringProvider = {
                             val touch = touchSteer
                             if (touch != null) {
+                                val signedTouch = if (liveInvertSteering) -touch else touch
                                 val scale = 1f - liveSpeedSens * 0.45f * (liveSpeedKmh / 120f).coerceIn(0f, 1f)
-                                (touch * scale).coerceIn(-1f, 1f)
+                                (signedTouch * scale).coerceIn(-1f, 1f)
                             } else {
                                 steeringManager.normalizedSteering.coerceIn(-1f, 1f)
                             }
@@ -304,12 +363,17 @@ class MainActivity : ComponentActivity() {
                     settings = settings,
                     telemetry = telemetry,
                     onThrottleChange = {
-                        throttle = it
-                        udpClient?.throttle = it
+                        val effectiveGas = if (liveBrakeWins && brake > 0.02f) 0f else it
+                        throttle = effectiveGas
+                        udpClient?.throttle = effectiveGas
                     },
                     onBrakeChange = {
                         brake = it
                         udpClient?.brake = it
+                        if (liveBrakeWins && it > 0.02f && throttle > 0f) {
+                            throttle = 0f
+                            udpClient?.throttle = 0f
+                        }
                     },
                     onClutchChange = {
                         clutch = it
@@ -349,10 +413,15 @@ class MainActivity : ComponentActivity() {
                         liveSpeedSens = updated.speedSensitivity
                         livePowertrainMode = updated.powertrainMode
                         liveCoachMode = updated.coachMode
+                        liveInvertSteering = updated.invertSteering
+                        liveBrakeWins = updated.brakeWins
+                        liveVolumeKeyMode = updated.volumeKeyMode
+                        liveSpeedUnitMode = updated.speedUnitMode
                         usePhoneStream = updated.radioUsePhoneStream
                         if (!updated.radioUsePhoneStream) streamPlayer.pauseIfPlaying()
                         audioSynth.isEnabled = updated.soundEffectsEnabled
                         udpClient?.coachSmoothMode = updated.coachMode
+                        udpClient?.controlPort = updated.serverPort
                         settingsRepo.saveSettings(updated)
                         steeringManager.settings = updated
                     },
@@ -360,7 +429,10 @@ class MainActivity : ComponentActivity() {
                         udpClient?.lookX = lx
                         udpClient?.lookY = ly
                     },
-                    onTouchSteerChange = { touchSteer = it },
+                    onTouchSteerChange = {
+                        touchSteer = it
+                        if (it != null) steeringManager.updateTouchSteeringBlinkerCancel(it)
+                    },
                     radioStations = radioStations,
                     streamPlaying = streamPlaying,
                     streamBuffering = streamBuffering,
@@ -417,10 +489,78 @@ class MainActivity : ComponentActivity() {
                     isClutchEngaged = steeringManager.isClutchEngaged,
                     isBiasSampling = steeringManager.isBiasSampling,
                     onRegripClutchChange = { steeringManager.setRegripClutch(it) },
-                    onSampleBiasClick = { steeringManager.startStationaryBiasCalibration() }
+                    onSampleBiasClick = { steeringManager.startStationaryBiasCalibration() },
+                    onPreviewSettings = { preview ->
+                        hapticEngine.settings = preview
+                        audioSynth.isEnabled = preview.soundEffectsEnabled
+                    }
                 )
             }
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val mode = liveVolumeKeyMode
+        if (mode == "OFF") return super.onKeyDown(keyCode, event)
+        if (mode == "ZERO_REGRIP") {
+            when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    if (event.repeatCount > 0 && !volDownDidRegrip) {
+                        volDownDidRegrip = true
+                        steeringManager.setRegripClutch(true)
+                        hapticEngine.play(HapticCue.SWITCH_CLICK, 0.95f)
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    if (event.repeatCount == 0) {
+                        udpClient?.triggerPulse(9, 65L)
+                        hapticEngine.play(HapticCue.SWITCH_CLICK, 0.9f)
+                    }
+                    return true
+                }
+            }
+        } else if (mode == "RETARDER") {
+            when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    if (event.repeatCount == 0) {
+                        udpClient?.triggerPulse(24, 65L)
+                        hapticEngine.play(HapticCue.STEP_NOTCH, 0.8f)
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    if (event.repeatCount == 0) {
+                        udpClient?.triggerPulse(25, 65L)
+                        hapticEngine.play(HapticCue.STEP_NOTCH, 0.7f)
+                    }
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        val mode = liveVolumeKeyMode
+        if (mode == "ZERO_REGRIP" && keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (volDownDidRegrip) {
+                volDownDidRegrip = false
+                steeringManager.setRegripClutch(false)
+                hapticEngine.play(HapticCue.HOLD_CONFIRM, 0.9f)
+            } else {
+                steeringManager.calibrateCenter()
+                hapticEngine.play(HapticCue.STEER_CENTER, 1.0f)
+            }
+            return true
+        }
+        if (mode == "RETARDER" && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            return true
+        }
+        if (mode == "ZERO_REGRIP" && keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 
     private fun applyOrientationMode(mode: String) {

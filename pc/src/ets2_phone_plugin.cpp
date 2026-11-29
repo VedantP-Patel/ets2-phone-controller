@@ -1175,7 +1175,7 @@ void networkWorker() {
         }
 
         if (g_ctrl.hasClient.load(std::memory_order_relaxed) &&
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTelemSend).count() >= 25) {
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTelemSend).count() >= 20) {
             lastTelemSend = now;
 
             TruckTelemetryPacket outPkt{};
@@ -1217,9 +1217,9 @@ void networkWorker() {
                 }
 
                 outPkt = g_telem.pkt;
-                g_telem.suspRumblePeak     *= 0.65f;
-                g_telem.surfaceRumbleLevel *= 0.75f;
-                g_telem.collisionShockPeak *= 0.68f;
+                g_telem.suspRumblePeak     *= 0.70f;
+                g_telem.surfaceRumbleLevel *= 0.78f;
+                g_telem.collisionShockPeak *= 0.72f;
             }
             outPkt.echoTimestampMs = g_ctrl.lastClientTs.load(std::memory_order_relaxed);
             finalizeTelemetryPacket(&outPkt);

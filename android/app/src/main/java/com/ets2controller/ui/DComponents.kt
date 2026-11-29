@@ -1,5 +1,6 @@
 package com.ets2controller.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -53,6 +54,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /** Ergonomic thumb-pedal mapping with bottom rest pad, top full-lock band, and optional relative drag. */
 object PedalMath {
@@ -78,9 +80,12 @@ enum class TS { NONE, BLINK, LATCHED, PULSE, GLOW, RIPPLE }
 
 private val RoundTile = RoundedCornerShape(12.dp)
 
-/** Breathing value shared by every blinking element. Provide once at the screen root. */
+/** Breathing value shared by every blinking element. Static when Reduce Motion is enabled. */
 @Composable
 fun rememberBlink(): State<Float> {
+    if (LocalReduceMotion.current) {
+        return remember { mutableFloatStateOf(0.88f) }
+    }
     val t = rememberInfiniteTransition(label = "blink")
     return t.animateFloat(
         initialValue = 0.25f,
@@ -93,6 +98,7 @@ fun rememberBlink(): State<Float> {
 /** Inward ripple that repeats while cruise is active. */
 @Composable
 private fun BoxScope.RippleRing(color: Color) {
+    if (LocalReduceMotion.current) return
     val tr = rememberInfiniteTransition(label = "ring")
     val p by tr.animateFloat(0f, 1f, infiniteRepeatable(tween(1800, easing = LinearEasing)), label = "ringP")
     Canvas(Modifier.matchParentSize()) {
@@ -140,11 +146,14 @@ fun DTile(
     val curPress by rememberUpdatedState(onPressChanged)
     val curUp by rememberUpdatedState(onSwipeUp)
     val curDown by rememberUpdatedState(onSwipeDown)
+    val reduceMotion = LocalReduceMotion.current
     val ripple = remember { Animatable(0f) }
-    val flash: () -> Unit = { scope.launch { ripple.snapTo(0f); ripple.animateTo(1f, tween(340)) } }
+    val flash: () -> Unit = {
+        if (!reduceMotion) scope.launch { ripple.snapTo(0f); ripple.animateTo(1f, tween(340)) }
+    }
     var firstKey by remember { mutableStateOf(true) }
-    LaunchedEffect(flashKey) {
-        if (flashKey == null) return@LaunchedEffect
+    LaunchedEffect(flashKey, reduceMotion) {
+        if (flashKey == null || reduceMotion) return@LaunchedEffect
         if (firstKey) { firstKey = false; return@LaunchedEffect }
         ripple.snapTo(0f)
         ripple.animateTo(1f, tween(520))
@@ -165,13 +174,17 @@ fun DTile(
         pressed -> accent.copy(alpha = 0.14f)
         else -> CockpitTile
     }
-    val bd = when {
+    val targetBd = when {
         pressed -> accent
         live != null -> live
         else -> borderTint ?: CockpitBorder
     }
+    val bd by animateColorAsState(
+        targetValue = targetBd,
+        animationSpec = if (reduceMotion) tween(0) else tween(140),
+        label = "tileBorderColor"
+    )
     val fg = if (live != null && ts != TS.PULSE) live else tint
-    val reduceMotion = LocalReduceMotion.current
     val pressScale by animateFloatAsState(
         targetValue = if (pressed && !reduceMotion) 0.94f else 1f,
         animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow),
@@ -291,7 +304,7 @@ fun DTile(
     }
 }
 
-/** Full-height analog pedal with bottom rest pad, top full-lock zone, meniscus glow, and 25/50/75/100% detents. */
+/** Full-height analog pedal with zero-lag active drag, release spring, bottom rest pad, top full-lock zone & 25/50/75/100% detents. */
 @Composable
 fun DPedal(
     label: String,
@@ -309,12 +322,16 @@ fun DPedal(
     val curRel by rememberUpdatedState(relativeDrag)
     val playCue = LocalHapticCue.current
     val blinkP = LocalBlink.current
-    val displayVal by animateFloatAsState(
-        targetValue = value.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 45, easing = LinearEasing),
-        label = "pedalTrail"
+    val reduceMotion = LocalReduceMotion.current
+    var isDragging by remember { mutableStateOf(false) }
+    val clampedTarget = value.coerceIn(0f, 1f)
+    val releaseAnim by animateFloatAsState(
+        targetValue = clampedTarget,
+        animationSpec = if (reduceMotion || isDragging) tween(0) else tween(durationMillis = 65, easing = FastOutSlowInEasing),
+        label = "pedalReleaseTrail"
     )
-    val pct = (displayVal * 100f).roundToInt()
+    val displayVal = if (isDragging) clampedTarget else releaseAnim
+    val pct = (clampedTarget * 100f).roundToInt()
 
     Box(
         modifier = modifier
@@ -324,6 +341,13 @@ fun DPedal(
             .border(1.dp, if (hot) Color(0xFFFF7A28).copy(alpha = 0.4f + 0.6f * blinkP.value) else if (dimmed) CockpitBorder else color, RoundedCornerShape(14.dp))
             .drawBehind {
                 if (hot) drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color(0xFFFF7A28).copy(alpha = 0.30f * blinkP.value))))
+                // Eyes-free tactile travel scale marks (bottom rest pad, 25/50/75%, top full lock)
+                val gridCol = CockpitBorderStrong.copy(alpha = 0.55f)
+                listOf(0.25f, 0.50f, 0.75f).forEach { frac ->
+                    val yMark = size.height * (1f - frac)
+                    drawLine(gridCol, Offset(8.dp.toPx(), yMark), Offset(18.dp.toPx(), yMark), 1.2.dp.toPx(), StrokeCap.Round)
+                    drawLine(gridCol, Offset(size.width - 18.dp.toPx(), yMark), Offset(size.width - 8.dp.toPx(), yMark), 1.2.dp.toPx(), StrokeCap.Round)
+                }
                 val h = size.height * displayVal
                 if (h > 1f) {
                     drawRect(
@@ -347,6 +371,7 @@ fun DPedal(
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    isDragging = true
                     playCue(HapticCue.PEDAL_ENGAGE, 0.75f)
                     val travelPx = 88.dp.toPx().coerceAtLeast(size.height * 0.65f)
                     fun eval(y: Float): Float = if (curRel) {
@@ -356,7 +381,9 @@ fun DPedal(
                     }
                     var lastNotch = -1
                     var hitMax = false
+                    var peakSeen = 0f
                     fun emit(v: Float) {
+                        if (v > peakSeen) peakSeen = v
                         curChange(v)
                         val notch = (v * 4f).toInt()
                         if (notch != lastNotch && notch > 0) {
@@ -383,6 +410,8 @@ fun DPedal(
                         emit(eval(ch.position.y))
                         ch.consume()
                     }
+                    isDragging = false
+                    if (peakSeen > 0.25f) playCue(HapticCue.UI_TICK, 0.55f)
                     curChange(0f)
                 }
             },
@@ -545,13 +574,40 @@ fun DRpmBar(ratio: Float, modifier: Modifier = Modifier) {
     }
 }
 
-/** Bidirectional EV power/regen bar: center 0 point, left emerald REGEN (-320..0 kW), right cyan/amber DRIVE (0..+550 kW). */
+/** Bidirectional EV power/regen bar with peak hold & directional regen shimmer. */
 @Composable
 fun DEvPowerBar(powerKw: Int, isRegen: Boolean, modifier: Modifier = Modifier) {
     val accent = LocalAccent.current
     val blink = LocalBlink.current
+    val reduceMotion = LocalReduceMotion.current
     val regenFrac = if (powerKw < 0) ((-powerKw) / 320f).coerceIn(0f, 1f) else 0f
     val driveFrac = if (powerKw > 0) (powerKw / 550f).coerceIn(0f, 1f) else 0f
+
+    var peakDrive by remember { mutableFloatStateOf(0f) }
+    var peakDriveUntil by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(driveFrac) {
+        val now = System.currentTimeMillis()
+        if (driveFrac >= peakDrive) {
+            peakDrive = driveFrac
+            peakDriveUntil = now + 650L
+        } else if (now > peakDriveUntil) {
+            peakDrive = driveFrac
+        }
+        if (peakDrive > driveFrac) {
+            delay((peakDriveUntil - now).coerceAtLeast(40L))
+            peakDrive = driveFrac
+        }
+    }
+    val peakDisplay by animateFloatAsState(
+        targetValue = peakDrive,
+        animationSpec = if (reduceMotion) tween(0) else tween(220, easing = FastOutSlowInEasing),
+        label = "evPeak"
+    )
+    val regenWaveIdx = if (isRegen && !reduceMotion) {
+        val tr = rememberInfiniteTransition(label = "regenWave")
+        tr.animateFloat(0f, 6f, infiniteRepeatable(tween(520, easing = LinearEasing)), label = "regenStep").value.toInt()
+    } else -1
+
     Canvas(modifier = modifier.height(10.dp)) {
         val leftCells = 6
         val rightCells = 12
@@ -561,11 +617,13 @@ fun DEvPowerBar(powerKw: Int, isRegen: Boolean, modifier: Modifier = Modifier) {
         val r = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
         val litLeft = (regenFrac * leftCells + 0.15f).toInt().coerceIn(0, leftCells)
         val litRight = (driveFrac * rightCells + 0.15f).toInt().coerceIn(0, rightCells)
+        val peakRightIdx = ((peakDisplay * rightCells).toInt() - 1).coerceIn(-1, rightCells - 1)
 
         for (i in 0 until leftCells) {
             val distFromZero = leftCells - 1 - i
             val isLit = distFromZero < litLeft
-            val pulseAlpha = if (isRegen) (0.72f + 0.28f * blink.value) else 0.9f
+            val waveLit = isLit && regenWaveIdx >= 0 && (distFromZero == regenWaveIdx % leftCells)
+            val pulseAlpha = if (waveLit) 1.0f else if (isRegen) (0.72f + 0.28f * blink.value) else 0.9f
             drawRoundRect(
                 color = if (isLit) ConnectedGreen.copy(alpha = pulseAlpha) else CockpitDeep,
                 topLeft = Offset(i * (segW + gap), 0f),
@@ -585,8 +643,13 @@ fun DEvPowerBar(powerKw: Int, isRegen: Boolean, modifier: Modifier = Modifier) {
                 else -> ScaniaAmber
             }
             val isLit = j < litRight
+            val isPeak = !isLit && j == peakRightIdx && peakDisplay > 0.12f
             drawRoundRect(
-                color = if (isLit) col else CockpitDeep,
+                color = when {
+                    isLit -> col
+                    isPeak -> col.copy(alpha = 0.78f)
+                    else -> CockpitDeep
+                },
                 topLeft = Offset(idx * (segW + gap), 0f),
                 size = Size(segW, size.height),
                 cornerRadius = r
@@ -595,7 +658,7 @@ fun DEvPowerBar(powerKw: Int, isRegen: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
-/** Full-screen edge glows. Left/right turn sweeps, redline vignette, cruise top line, active-only emergency stripes. */
+/** Full-screen peripheral edge glows for eyes-free awareness: blinkers, redline/overspeed vignette, cruise line, active brake bloom. */
 @Composable
 fun DAlertOverlays(
     left: Boolean,
@@ -603,7 +666,10 @@ fun DAlertOverlays(
     redline: Boolean,
     cruise: Boolean,
     emergency: Boolean,
-    brake: Float = 0f
+    brake: Float = 0f,
+    brakeProvider: () -> Float = { brake },
+    overspeed: Boolean = false,
+    lowEnergyWarn: Boolean = false
 ) {
     val blink = LocalBlink.current
     val a = blink.value
@@ -614,28 +680,33 @@ fun DAlertOverlays(
     } else 0f
 
     Canvas(modifier = Modifier.fillMaxSize()) {
-        val w = 90.dp.toPx()
-        if (left) drawRect(Brush.horizontalGradient(listOf(ConnectedGreen.copy(alpha = 0.55f * a), Color.Transparent), 0f, w), size = Size(w, size.height))
+        val brk = brakeProvider()
+        val w = 96.dp.toPx()
+        if (left) drawRect(Brush.horizontalGradient(listOf(ConnectedGreen.copy(alpha = 0.60f * a), Color.Transparent), 0f, w), size = Size(w, size.height))
         if (right) drawRect(
-            Brush.horizontalGradient(listOf(Color.Transparent, ConnectedGreen.copy(alpha = 0.55f * a)), size.width - w, size.width),
+            Brush.horizontalGradient(listOf(Color.Transparent, ConnectedGreen.copy(alpha = 0.60f * a)), size.width - w, size.width),
             topLeft = Offset(size.width - w, 0f), size = Size(w, size.height)
         )
-        if (redline) {
-            val e = 70.dp.toPx()
-            val c = BrakePedalRed.copy(alpha = 0.6f * a)
+        if (redline || overspeed) {
+            val e = 74.dp.toPx()
+            val c = (if (redline) BrakePedalRed else ScaniaAmber).copy(alpha = if (redline) 0.62f * a else 0.42f * a)
             drawRect(Brush.verticalGradient(listOf(c, Color.Transparent), 0f, e), size = Size(size.width, e))
             drawRect(Brush.verticalGradient(listOf(Color.Transparent, c), size.height - e, size.height), topLeft = Offset(0f, size.height - e), size = Size(size.width, e))
             drawRect(Brush.horizontalGradient(listOf(c, Color.Transparent), 0f, e), size = Size(e, size.height))
             drawRect(Brush.horizontalGradient(listOf(Color.Transparent, c), size.width - e, size.width), topLeft = Offset(size.width - e, 0f), size = Size(e, size.height))
         }
-        if (brake > 0.25f) {
-            val bh = 70.dp.toPx()
+        if (lowEnergyWarn) {
+            val e = 46.dp.toPx()
+            drawRect(Brush.verticalGradient(listOf(ScaniaAmber.copy(alpha = 0.35f * a), Color.Transparent), 0f, e), size = Size(size.width, e))
+        }
+        if (brk > 0.20f) {
+            val bh = 74.dp.toPx()
             drawRect(
-                Brush.verticalGradient(listOf(Color.Transparent, BrakePedalRed.copy(alpha = 0.28f * brake)), size.height - bh, size.height),
+                Brush.verticalGradient(listOf(Color.Transparent, BrakePedalRed.copy(alpha = 0.34f * brk)), size.height - bh, size.height),
                 topLeft = Offset(0f, size.height - bh), size = Size(size.width, bh)
             )
         }
-        if (cruise) drawRect(VolvoIceBlue.copy(alpha = 0.55f + 0.45f * a), size = Size(size.width, 3.dp.toPx()))
+        if (cruise) drawRect(VolvoIceBlue.copy(alpha = 0.60f + 0.40f * a), size = Size(size.width, 3.5.dp.toPx()))
         if (emergency) {
             val h = 14.dp.toPx()
             var x = -h + stripe * h
@@ -680,18 +751,21 @@ private suspend fun awaitHoldConfirm(holdMs: Long, onProgress: (Float) -> Unit):
     }
 }
 
-/** Wheel angle button in the dash. Tap for instant 0 deg zero; hold for Regrip Clutch to reposition hands freely. */
+/** Wheel angle button in the dash. Reads angle lazily inside Canvas & quantized state so parent tree doesn't recompose at IMU rate. */
 @Composable
 fun DWheelCenter(
-    angleDeg: Float,
-    centered: Boolean,
-    drift: Boolean,
-    stageLabel: String,
+    angleDeg: Float = 0f,
+    centered: Boolean = false,
+    drift: Boolean = false,
+    stageLabel: String = "CENTER",
     holdMs: Long,
     onCenter: () -> Unit,
     modifier: Modifier = Modifier,
     isClutchActive: Boolean = false,
-    onRegripClutch: (Boolean) -> Unit = {}
+    onRegripClutch: (Boolean) -> Unit = {},
+    angleProvider: (() -> Float)? = null,
+    isGyroMode: Boolean = true,
+    speedKmh: Float = 0f
 ) {
     val playCue = LocalHapticCue.current
     val blink = LocalBlink.current
@@ -699,27 +773,40 @@ fun DWheelCenter(
     val scope = rememberCoroutineScope()
     val curCenter by rememberUpdatedState(onCenter)
     val curClutch by rememberUpdatedState(onRegripClutch)
+    val liveAngle by remember(angleProvider, angleDeg) {
+        derivedStateOf {
+            val raw = angleProvider?.invoke() ?: angleDeg
+            ((raw + 180f).mod(360f)) - 180f
+        }
+    }
+    val isCenteredNow = if (angleProvider != null) abs(liveAngle) < 1.2f else centered
+    val isDriftNow = if (angleProvider != null) {
+        isGyroMode && speedKmh > 35f && abs(liveAngle) in 4f..14f && stageLabel == "CENTER"
+    } else drift
+    val effectiveLabel = if (isDriftNow) "DRIFT?" else stageLabel
+    val regripDelayMs = (holdMs * 0.65f).roundToLong().coerceIn(160L, 420L)
+
     val ringColor = when {
         isClutchActive -> VolvoIceBlue
-        drift -> accent
-        centered -> ConnectedGreen
+        isDriftNow -> accent
+        isCenteredNow -> ConnectedGreen
         else -> CockpitBorder
     }
     Box(
         modifier = modifier
             .semantics {
-                contentDescription = "Steering angle %+.1f degrees, tap to zero, hold for regrip clutch".format(angleDeg)
+                contentDescription = "Steering angle %+.1f degrees, tap to zero, hold for regrip clutch".format(liveAngle)
                 role = Role.Button
             }
             .clip(RoundedCornerShape(14.dp))
             .background(if (isClutchActive) VolvoIceBlue.copy(alpha = 0.16f) else CockpitDeep)
             .border(1.dp, if (isClutchActive) VolvoIceBlue else CockpitBorder, RoundedCornerShape(14.dp))
-            .pointerInput(holdMs) {
+            .pointerInput(regripDelayMs) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var clutchEngaged = false
                     val clutchJob = scope.launch {
-                        delay(230L)
+                        delay(regripDelayMs)
                         clutchEngaged = true
                         playCue(HapticCue.SWITCH_CLICK, 0.95f)
                         curClutch(true)
@@ -751,11 +838,12 @@ fun DWheelCenter(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
-                    .border(2.dp, if (drift || centered) ringColor.copy(alpha = 0.4f + 0.6f * blink.value) else ringColor, CircleShape),
+                    .border(2.dp, if (isDriftNow || isCenteredNow) ringColor.copy(alpha = 0.4f + 0.6f * blink.value) else ringColor, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.size(32.dp)) {
-                    val arcSweep = angleDeg.coerceIn(-135f, 135f)
+                    val curDeg = angleProvider?.let { ((it() + 180f).mod(360f)) - 180f } ?: angleDeg
+                    val arcSweep = curDeg.coerceIn(-135f, 135f)
                     if (abs(arcSweep) > 1.0f) {
                         val pad = 2.dp.toPx()
                         drawArc(
@@ -768,7 +856,7 @@ fun DWheelCenter(
                             style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
                         )
                     }
-                    rotate(angleDeg) {
+                    rotate(curDeg) {
                         val c = Offset(size.width / 2f, size.height / 2f)
                         val st = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
                         drawCircle(TextMuted, size.width * 0.29f, c, style = st)
@@ -778,11 +866,11 @@ fun DWheelCenter(
                     }
                 }
             }
-            Text("%+.1f\u00B0".format(angleDeg), color = TextBright, fontSize = 10.sp, lineHeight = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+            Text("%+.1f\u00B0".format(liveAngle), color = TextBright, fontSize = 10.sp, lineHeight = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                val activeCol = if (isClutchActive) VolvoIceBlue else if (drift) accent else TextMuted
+                val activeCol = if (isClutchActive) VolvoIceBlue else if (isDriftNow) accent else TextMuted
                 DIcon("center", activeCol, Modifier.size(10.dp), 2f)
-                Text(if (isClutchActive) "REGRIP" else stageLabel, color = activeCol, fontSize = 8.5.sp, lineHeight = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                Text(if (isClutchActive) "REGRIP" else effectiveLabel, color = activeCol, fontSize = 8.5.sp, lineHeight = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
             }
         }
         Canvas(modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).size(10.dp)) {

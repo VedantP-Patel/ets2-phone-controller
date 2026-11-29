@@ -457,9 +457,12 @@ fun DConnectionContent(
     onSetManualIp: (String) -> Unit,
     accent: Color,
     onDone: () -> Unit,
-    showPinnedActions: Boolean = true
+    showPinnedActions: Boolean = true,
+    serverPort: Int = 5005,
+    onPortChange: (Int) -> Unit = {}
 ) {
     var ip by remember { mutableStateOf(connectedIp.ifBlank { savedManualIp }) }
+    var portText by remember { mutableStateOf(serverPort.toString()) }
     var statusNotice by remember { mutableStateOf("") }
 
     LaunchedEffect(savedManualIp, connectedIp) {
@@ -498,6 +501,17 @@ fun DConnectionContent(
             OutlinedTextField(
                 value = ip, onValueChange = { ip = it }, singleLine = true,
                 label = { Text("PC IPv4 address (127.0.0.1 for USB ADB)") }, modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = portText,
+                onValueChange = { raw ->
+                    val digits = raw.filter { it.isDigit() }.take(5)
+                    portText = digits
+                    digits.toIntOrNull()?.takeIf { it in 1024..65535 }?.let(onPortChange)
+                },
+                singleLine = true,
+                label = { Text("Port") },
+                modifier = Modifier.width(86.dp)
             )
             Text(
                 "USB 127.0.0.1",

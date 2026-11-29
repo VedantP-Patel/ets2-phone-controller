@@ -58,7 +58,9 @@ data class ControllerSettings(
     val gyroBiasY: Float = 0f,
     val gyroBiasZ: Float = 0f,
     val powertrainMode: String = "AUTO", // AUTO, DIESEL, ELECTRIC
-    val hapticFollowSystemTouch: Boolean = false
+    val hapticFollowSystemTouch: Boolean = false,
+    val volumeKeyMode: String = "OFF", // OFF, ZERO_REGRIP, RETARDER
+    val driveFocusLock: Boolean = false
 ) {
     val activeQuickDockBits: List<Int>
         get() = if (coachMode) coachQuickDockBits else quickDockBits
@@ -209,7 +211,9 @@ class SettingsRepository(context: Context) {
             gyroBiasY = prefs.getFloat("gyro_bias_y", 0f),
             gyroBiasZ = prefs.getFloat("gyro_bias_z", 0f),
             powertrainMode = prefs.getString("powertrain_mode", "AUTO") ?: "AUTO",
-            hapticFollowSystemTouch = prefs.getBoolean("haptic_follow_system_touch", false)
+            hapticFollowSystemTouch = prefs.getBoolean("haptic_follow_system_touch", false),
+            volumeKeyMode = prefs.getString("volume_key_mode", "OFF") ?: "OFF",
+            driveFocusLock = prefs.getBoolean("drive_focus_lock", false)
         )
     }
 
@@ -269,6 +273,8 @@ class SettingsRepository(context: Context) {
             .putFloat("gyro_bias_z", settings.gyroBiasZ)
             .putString("powertrain_mode", settings.powertrainMode)
             .putBoolean("haptic_follow_system_touch", settings.hapticFollowSystemTouch)
+            .putString("volume_key_mode", settings.volumeKeyMode)
+            .putBoolean("drive_focus_lock", settings.driveFocusLock)
             .apply()
     }
 }

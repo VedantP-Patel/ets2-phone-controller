@@ -111,4 +111,15 @@ class SteeringPipelineTest {
         val deg = QuaternionSteeringMath.computeGravityOnlyAngleDeg(9.81f, 0f, 0f, 9.81f)!!
         assertEquals(90.0f, deg, 0.1f)
     }
+
+    @Test
+    fun gainScaleControlsStationaryBiasConvergenceRate() {
+        val slow = StationaryGyroBiasTracker()
+        val fast = StationaryGyroBiasTracker()
+        repeat(80) {
+            slow.update(0.0f, 0.0f, 0.02f, 0.05f, 0.02f, gainScale = 0.5f)
+            fast.update(0.0f, 0.0f, 0.02f, 0.05f, 0.02f, gainScale = 2.0f)
+        }
+        assertTrue("Higher gainScale should converge faster (${fast.biasZ} vs ${slow.biasZ})", fast.biasZ > slow.biasZ * 1.5f)
+    }
 }

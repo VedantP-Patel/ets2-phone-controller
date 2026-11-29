@@ -1068,13 +1068,16 @@ private fun ArcGauge(
     warn: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val animated by animateFloatAsState(fraction ?: 0f, tween(700, easing = FastOutSlowInEasing), label = "gaugeNeedle")
-    val blink = rememberInfiniteTransition(label = "gaugeWarn")
-    val blinkAlpha by blink.animateFloat(
-        initialValue = 0.35f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(480, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "gaugeWarnAlpha"
-    )
+    val reduceMotion = LocalReduceMotion.current
+    val animated by animateFloatAsState(fraction ?: 0f, if (reduceMotion) tween(0) else tween(700, easing = FastOutSlowInEasing), label = "gaugeNeedle")
+    val blinkAlpha = if (warn && !reduceMotion) {
+        val blink = rememberInfiniteTransition(label = "gaugeWarn")
+        blink.animateFloat(
+            initialValue = 0.35f, targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(480, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "gaugeWarnAlpha"
+        ).value
+    } else 1f
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
@@ -1114,13 +1117,16 @@ private fun ArcGauge(
 
 @Composable
 private fun WaveTank(label: String, percent: Int, color: Color, warnPercent: Int) {
-    val t = rememberInfiniteTransition(label = "tankWave")
-    val phase by t.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
-        label = "tankPhase"
-    )
+    val reduceMotion = LocalReduceMotion.current
+    val phase = if (!reduceMotion) {
+        val t = rememberInfiniteTransition(label = "tankWave")
+        t.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * Math.PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
+            label = "tankPhase"
+        ).value
+    } else 0.7f
     val low = percent <= warnPercent
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(

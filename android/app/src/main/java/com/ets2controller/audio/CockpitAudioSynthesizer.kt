@@ -23,7 +23,12 @@ class CockpitAudioSynthesizer {
     private val airBrakeHissBuffer: ShortArray by lazy { synthesizeAirBrakeHiss() }
     private val shifterThunkBuffer: ShortArray by lazy { synthesizeShifterThunk() }
     private val airHornBuffer: ShortArray by lazy { synthesizeAirHornBlast() }
-    private val evReadyChimeBuffer: ShortArray by lazy { synthesizeEvReadyChime() }
+    private val evReadyChimeBuffer: ShortArray by lazy { synthesizeTwoTone(0.26, 659.25, 880.0, 15000.0, 14.0) }
+    private val cruiseOnBuffer: ShortArray by lazy { synthesizeTwoTone(0.18, 660.0, 880.0, 13000.0, 20.0) }
+    private val cruiseOffBuffer: ShortArray by lazy { synthesizeTwoTone(0.18, 660.0, 495.0, 12000.0, 20.0) }
+    private val overspeedPingBuffer: ShortArray by lazy { synthesizeTwoTone(0.14, 1175.0, 1175.0, 12500.0, 26.0) }
+    private val warningChirpBuffer: ShortArray by lazy { synthesizeTwoTone(0.24, 520.0, 780.0, 15500.0, 14.0) }
+    private val shiftPipBuffer: ShortArray by lazy { synthesizeSingleTone(0.032, 988.0, 11000.0, 120.0) }
 
     private var relayTickTrack: AudioTrack? = null
     private var relayTockTrack: AudioTrack? = null
@@ -31,6 +36,11 @@ class CockpitAudioSynthesizer {
     private var shifterThunkTrack: AudioTrack? = null
     private var airHornTrack: AudioTrack? = null
     private var evReadyChimeTrack: AudioTrack? = null
+    private var cruiseOnTrack: AudioTrack? = null
+    private var cruiseOffTrack: AudioTrack? = null
+    private var overspeedPingTrack: AudioTrack? = null
+    private var warningChirpTrack: AudioTrack? = null
+    private var shiftPipTrack: AudioTrack? = null
 
     private var tickToggle = false
 
@@ -74,6 +84,38 @@ class CockpitAudioSynthesizer {
         }
     }
 
+    fun playCruiseTone(engaged: Boolean) {
+        if (!isEnabled || released) return
+        executor.execute {
+            if (engaged) {
+                cruiseOnTrack = replayStaticTrack(cruiseOnTrack, cruiseOnBuffer)
+            } else {
+                cruiseOffTrack = replayStaticTrack(cruiseOffTrack, cruiseOffBuffer)
+            }
+        }
+    }
+
+    fun playOverspeedPing() {
+        if (!isEnabled || released) return
+        executor.execute {
+            overspeedPingTrack = replayStaticTrack(overspeedPingTrack, overspeedPingBuffer)
+        }
+    }
+
+    fun playWarningChirp() {
+        if (!isEnabled || released) return
+        executor.execute {
+            warningChirpTrack = replayStaticTrack(warningChirpTrack, warningChirpBuffer)
+        }
+    }
+
+    fun playShiftPip() {
+        if (!isEnabled || released) return
+        executor.execute {
+            shiftPipTrack = replayStaticTrack(shiftPipTrack, shiftPipBuffer)
+        }
+    }
+
     private fun replayStaticTrack(existing: AudioTrack?, buffer: ShortArray): AudioTrack? {
         if (released) return existing
         return try {
@@ -114,7 +156,11 @@ class CockpitAudioSynthesizer {
     fun release() {
         released = true
         executor.execute {
-            listOf(relayTickTrack, relayTockTrack, airBrakeHissTrack, shifterThunkTrack, airHornTrack, evReadyChimeTrack).forEach {
+            listOf(
+                relayTickTrack, relayTockTrack, airBrakeHissTrack, shifterThunkTrack,
+                airHornTrack, evReadyChimeTrack, cruiseOnTrack, cruiseOffTrack,
+                overspeedPingTrack, warningChirpTrack, shiftPipTrack
+            ).forEach {
                 try { it?.release() } catch (_: Exception) {}
             }
             relayTickTrack = null
@@ -123,6 +169,11 @@ class CockpitAudioSynthesizer {
             shifterThunkTrack = null
             airHornTrack = null
             evReadyChimeTrack = null
+            cruiseOnTrack = null
+            cruiseOffTrack = null
+            overspeedPingTrack = null
+            warningChirpTrack = null
+            shiftPipTrack = null
         }
         executor.shutdown()
     }
@@ -211,18 +262,31 @@ class CockpitAudioSynthesizer {
         return buffer
     }
 
-    // 5. Synthesize Clean Harmonic Two-Tone EV Traction Ready Chime (260ms soft bell)
-    private fun synthesizeEvReadyChime(): ShortArray {
-        val numSamples = (sampleRate * 0.26).toInt()
+    // 5. Shared two-tone harmonic chime / alert synthesis helper
+    private fun synthesizeTwoTone(durSec: Double, f1: Double, f2: Double, gain: Double, decayRate: Double): ShortArray {
+        val numSamples = (sampleRate * durSec).toInt()
         val buffer = ShortArray(numSamples)
-        val split = (numSamples * 0.44).toInt()
+        val split = (numSamples * 0.45).toInt()
         for (i in 0 until numSamples) {
             val isSecond = i >= split
             val localT = (if (isSecond) i - split else i).toDouble() / sampleRate
-            val freq = if (isSecond) 880.0 else 659.25 // E5 -> A5 gentle rising fourth
-            val env = (localT / 0.012).coerceAtMost(1.0) * exp(-localT * 14.0)
+            val freq = if (isSecond) f2 else f1
+            val env = (localT / 0.010).coerceAtMost(1.0) * exp(-localT * decayRate)
             val wave = (sin(2.0 * PI * freq * localT) * 0.78 + sin(2.0 * PI * freq * 2.0 * localT) * 0.22) * env
-            buffer[i] = (wave * 15000.0).toInt().coerceIn(-32768, 32767).toShort()
+            buffer[i] = (wave * gain).toInt().coerceIn(-32768, 32767).toShort()
+        }
+        return buffer
+    }
+
+    // 6. Crisp short notification pip
+    private fun synthesizeSingleTone(durSec: Double, freq: Double, gain: Double, decayRate: Double): ShortArray {
+        val numSamples = (sampleRate * durSec).toInt()
+        val buffer = ShortArray(numSamples)
+        for (i in 0 until numSamples) {
+            val t = i.toDouble() / sampleRate
+            val env = (t / 0.004).coerceAtMost(1.0) * exp(-t * decayRate)
+            val wave = sin(2.0 * PI * freq * t) * env
+            buffer[i] = (wave * gain).toInt().coerceIn(-32768, 32767).toShort()
         }
         return buffer
     }

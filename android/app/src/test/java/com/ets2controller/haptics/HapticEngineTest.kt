@@ -80,4 +80,11 @@ class HapticEngineTest {
         val (m4, _) = resolveCoachAutoDetect(p3, currentBusDetected = true, currentCoachMode = false, autoDetectEnabled = true)
         assertTrue(m4)
     }
+
+    @Test
+    fun continuousBlinkerRelayCooldownMatchesFlashCadence() {
+        assertTrue(HapticMath.shouldAcceptTrigger(HapticCue.BLINKER_RELAY, 1000L, 500L, 500L, 0))
+        assertFalse(HapticMath.shouldAcceptTrigger(HapticCue.BLINKER_RELAY, 1100L, 1000L, 1000L, 0))
+        assertTrue(HapticMath.shouldAcceptTrigger(HapticCue.BLINKER_RELAY, 1450L, 1000L, 1000L, 0))
+    }
 }

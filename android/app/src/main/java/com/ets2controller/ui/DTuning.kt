@@ -22,6 +22,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,11 +65,16 @@ fun DTuningScreen(
     estimatedBiasDegPerSec: Float = 0f,
     isBiasSampling: Boolean = false,
     onZeroCenterNow: () -> Unit = {},
-    onSampleBias: () -> Unit = {}
+    onSampleBias: () -> Unit = {},
+    liveAngleProvider: (() -> Float)? = null,
+    onPreviewSettings: (ControllerSettings) -> Unit = {}
 ) {
     var s by remember { mutableStateOf(settings) }
     var tab by remember { mutableStateOf(0) }
     val accent = getThemeAccent(s.clusterTheme)
+    LaunchedEffect(s) {
+        onPreviewSettings(s)
+    }
     val layoutDir = LocalLayoutDirection.current
     val safe = WindowInsets.safeDrawing.asPaddingValues()
     val leftPad = maxOf(8.dp, safe.calculateLeftPadding(layoutDir))
@@ -130,6 +137,7 @@ fun DTuningScreen(
                                 sensorTierLabel = sensorTierLabel,
                                 postureLabel = postureLabel,
                                 liveAngleDeg = liveAngleDeg,
+                                liveAngleProvider = liveAngleProvider,
                                 estimatedBiasDegPerSec = estimatedBiasDegPerSec,
                                 isBiasSampling = isBiasSampling,
                                 onZeroCenterNow = onZeroCenterNow,
@@ -216,7 +224,17 @@ fun DTuningScreen(
                             else -> Column(
                                 Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)
                             ) {
-                                DConnectionContent(isConnected, connectedIp, packetsPerSec, savedManualIp, onSetManualIp, accent, onDone = {})
+                                DConnectionContent(
+                                    isConnected = isConnected,
+                                    connectedIp = connectedIp,
+                                    packetsPerSec = packetsPerSec,
+                                    savedManualIp = savedManualIp,
+                                    onSetManualIp = onSetManualIp,
+                                    accent = accent,
+                                    onDone = {},
+                                    serverPort = s.serverPort,
+                                    onPortChange = { s = s.copy(serverPort = it) }
+                                )
                             }
                         }
                     }
@@ -227,7 +245,10 @@ fun DTuningScreen(
                     horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Cancel", color = TextBright, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { onDismiss() }.padding(horizontal = 16.dp, vertical = 10.dp))
+                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable {
+                            onPreviewSettings(settings)
+                            onDismiss()
+                        }.padding(horizontal = 16.dp, vertical = 10.dp))
                     Spacer(Modifier.width(12.dp))
                     Text("Save & apply", color = DarkBackground, fontSize = 14.sp, fontWeight = FontWeight.Black,
                         modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(accent)
@@ -245,6 +266,7 @@ private fun RowScope.SteeringTab(
     sensorTierLabel: String,
     postureLabel: String,
     liveAngleDeg: Float,
+    liveAngleProvider: (() -> Float)?,
     estimatedBiasDegPerSec: Float,
     isBiasSampling: Boolean,
     onZeroCenterNow: () -> Unit,
@@ -253,6 +275,9 @@ private fun RowScope.SteeringTab(
 ) {
     val sens = (45f / s.steeringMaxAngleDeg).coerceIn(0.5f, 2.0f)
     val playCue = LocalHapticCue.current
+    val shownAngle by remember(liveAngleProvider, liveAngleDeg) {
+        derivedStateOf { liveAngleProvider?.invoke() ?: liveAngleDeg }
+    }
     Column(
         Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -269,7 +294,7 @@ private fun RowScope.SteeringTab(
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("$sensorTierLabel \u00B7 $postureLabel", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
-                Text("%+.1f\u00B0 \u00B7 bias %.2f\u00B0/s".format(liveAngleDeg, estimatedBiasDegPerSec), color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Text("%+.1f\u00B0 \u00B7 bias %.2f\u00B0/s".format(shownAngle, estimatedBiasDegPerSec), color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(
@@ -307,21 +332,34 @@ private fun RowScope.SteeringTab(
         val ranges = listOf(540, 720, 900, 1080)
         Seg(ranges.map { "$it" }, ranges.indexOf(s.wheelDegreesRange.toInt()).coerceAtLeast(0), accent) { onChange(s.copy(wheelDegreesRange = ranges[it].toFloat())) }
         Label("RESPONSE CURVE \u00B7 THEME NOW, BLUE AT 120 KM/H")
-        CurveChart(s.steeringCurvePower, s.speedSensitivity, accent)
+        CurveChart(s.steeringCurvePower, s.speedSensitivity, s.wheelMode1to1, s.coachMode, accent)
         Toggle("1:1 wheel mode", "Uses full selected wheel range instead of wrist angle", s.wheelMode1to1, accent) { onChange(s.copy(wheelMode1to1 = it)) }
-        Toggle("Invert steering", "Flips left and right", s.invertSteering, accent) { onChange(s.copy(invertSteering = it)) }
+        Toggle("Invert steering", "Flips left and right across GYRO, PAD & SLIDE", s.invertSteering, accent) { onChange(s.copy(invertSteering = it)) }
+        Toggle("Center snap pocket", "Extra-fine smoothing within 2.5\u00B0 around straight ahead", s.centerSnapAssistance, accent) { onChange(s.copy(centerSnapAssistance = it)) }
+        Toggle("Tilt horizon anchor", "Keeps gravity pitch correction active for GYRO+Q tier", s.gravityAnchorEnabled, accent) { onChange(s.copy(gravityAnchorEnabled = it)) }
     }
     Column(
         Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Text("Tune in this order: sensitivity, deadzone, smoothing.", color = TextMuted, fontSize = 10.sp)
-        TuneSlider("1  Sensitivity", "%.1f\u00D7".format(sens), sens, 0.5f, 2.0f, accent) { onChange(s.copy(steeringMaxAngleDeg = 45f / it)) }
+        TuneSlider(
+            label = if (s.wheelMode1to1) "1  Sensitivity (1:1 active)" else "1  Sensitivity",
+            valueText = if (s.wheelMode1to1) "1:1" else "%.1f\u00D7".format(sens),
+            value = sens, min = 0.5f, max = 2.0f, accent = if (s.wheelMode1to1) TextMuted else accent
+        ) { if (!s.wheelMode1to1) onChange(s.copy(steeringMaxAngleDeg = 45f / it)) }
         TuneSlider("2  Deadzone", "%.1f\u00B0".format(s.steeringDeadzoneDeg), s.steeringDeadzoneDeg, 0f, 10f, accent) { onChange(s.copy(steeringDeadzoneDeg = it)) }
-        TuneSlider("3  Smoothing", "%.1f".format(s.filterMinCutoff), s.filterMinCutoff, 0.4f, 2.5f, accent) { onChange(s.copy(filterMinCutoff = it)) }
-        TuneSlider("Curve (gamma)", "%.2f".format(s.steeringCurvePower), s.steeringCurvePower, 1.0f, 2.2f, accent) { onChange(s.copy(steeringCurvePower = it)) }
+        TuneSlider("3  Smoothing (cutoff)", "%.1f".format(s.filterMinCutoff), s.filterMinCutoff, 0.4f, 2.5f, accent) { onChange(s.copy(filterMinCutoff = it)) }
+        TuneSlider("Snap response (beta)", "%.2f".format(s.filterBeta), s.filterBeta, 0.02f, 0.25f, accent) { onChange(s.copy(filterBeta = it)) }
+        val curveOverridden = s.wheelMode1to1 || s.coachMode
+        TuneSlider(
+            label = if (curveOverridden) "Curve gamma (${if (s.coachMode) "Coach" else "1:1"})" else "Curve (gamma)",
+            valueText = if (curveOverridden) "Auto" else "%.2f".format(s.steeringCurvePower),
+            value = s.steeringCurvePower, min = 1.0f, max = 2.2f, accent = if (curveOverridden) TextMuted else accent
+        ) { if (!curveOverridden) onChange(s.copy(steeringCurvePower = it)) }
         TuneSlider("Speed sensitivity", "${(s.speedSensitivity * 100).roundToInt()}%", s.speedSensitivity, 0f, 1f, accent) { onChange(s.copy(speedSensitivity = it)) }
         TuneSlider("Caster self-center", "${(s.casterSpringStrength * 100).roundToInt()}%", s.casterSpringStrength, 0f, 1f, accent) { onChange(s.copy(casterSpringStrength = it)) }
+        TuneSlider("Auto-bias speed", "%.1f\u00D7".format(s.autoZeroRecenterSensitivity), s.autoZeroRecenterSensitivity, 0.5f, 2.0f, accent) { onChange(s.copy(autoZeroRecenterSensitivity = it)) }
     }
 }
 
@@ -332,23 +370,26 @@ private fun RowScope.ControlsTab(s: ControllerSettings, accent: Color, onChange:
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Label("CONTROL SIZE")
-        val sizes = listOf(0.95f, 1.0f, 1.2f)
-        Seg(listOf("Compact", "Standard", "Large"), sizes.indexOfFirst { it == s.controlScale }.let { if (it < 0) 1 else it }, accent) { onChange(s.copy(controlScale = sizes[it])) }
+        val sizes = listOf(0.88f, 1.0f, 1.15f)
+        Seg(listOf("Compact", "Standard", "Large"), sizes.indexOfFirst { kotlin.math.abs(it - s.controlScale) < 0.04f }.let { if (it < 0) 1 else it }, accent) { onChange(s.copy(controlScale = sizes[it])) }
         Label("HAND LAYOUT")
         Seg(listOf("Right-handed", "Left-handed mirror"), if (s.leftHanded) 1 else 0, accent) { onChange(s.copy(leftHanded = it == 1)) }
+        Label("VOLUME KEYS SHORTCUT")
+        val volModes = listOf("OFF", "ZERO_REGRIP", "RETARDER")
+        Seg(listOf("Off", "Zero/Regrip", "Retarder"), volModes.indexOf(s.volumeKeyMode).coerceAtLeast(0), accent) { onChange(s.copy(volumeKeyMode = volModes[it])) }
         Toggle("Ergonomic thumb layout", "Places blinkers, shift & BRAKE in thumb reach", s.ergonomicLayout, accent) { onChange(s.copy(ergonomicLayout = it)) }
         Toggle("Relative drag pedals", "Slide up from anywhere on GAS/BRAKE", s.relativePedalDrag, accent) { onChange(s.copy(relativePedalDrag = it)) }
         Toggle("Brake wins over gas", "Brake overrides throttle if both touched", s.brakeWins, accent) { onChange(s.copy(brakeWins = it)) }
-        Toggle("Cancel tap on slide-off", "Drag off a button before lifting to cancel", s.slideOffCancel, accent) { onChange(s.copy(slideOffCancel = it)) }
     }
     Column(
         Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         TuneSlider("Hold-to-confirm time", "%.1f s".format(s.holdConfirmMs / 1000f), s.holdConfirmMs.toFloat(), 200f, 800f, accent) { onChange(s.copy(holdConfirmMs = (it / 50f).roundToInt() * 50)) }
-        TuneSlider("Haptic strength", "${(s.hapticStrength * 100).roundToInt()}%", s.hapticStrength, 0.1f, 1f, accent) { onChange(s.copy(hapticStrength = it)) }
         TuneSlider("Edge guard width", "${s.edgeGuardDp} dp", s.edgeGuardDp.toFloat(), 8f, 32f, accent) { onChange(s.copy(edgeGuardDp = it.roundToInt())) }
+        Toggle("Cancel tap on slide-off", "Drag off a button before lifting to cancel", s.slideOffCancel, accent) { onChange(s.copy(slideOffCancel = it)) }
         Toggle("Hazard needs a hold", "Turn off to make hazard instant", s.hazardNeedsHold, accent) { onChange(s.copy(hazardNeedsHold = it)) }
+        Toggle("Drive focus lock", "Guards Data, More & Tuning above 15 km/h", s.driveFocusLock, accent) { onChange(s.copy(driveFocusLock = it)) }
         Toggle("Speed-sensitive deadzone", "Smaller deadzone at low speed", s.speedSensitiveDeadzone, accent) { onChange(s.copy(speedSensitiveDeadzone = it)) }
         Toggle("Reduce motion", "Disables decorative pulse & scale transitions", s.reduceMotion, accent) { onChange(s.copy(reduceMotion = it)) }
     }
@@ -404,9 +445,9 @@ private fun Toggle(label: String, sub: String, checked: Boolean, accent: Color, 
     }
 }
 
-/** Response curve: input on the bottom, output on the left. Dashed line is linear. */
+/** Response curve: matches SteeringMath.shapeAngle live across 1:1 / Coach / Gamma modes. */
 @Composable
-private fun CurveChart(gamma: Float, speedSens: Float, accent: Color) {
+private fun CurveChart(gamma: Float, speedSens: Float, wheelMode1to1: Boolean, coachMode: Boolean, accent: Color) {
     Canvas(
         Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(10.dp)).background(CockpitDeep)
             .border(1.dp, CockpitBorder, RoundedCornerShape(10.dp))
@@ -421,7 +462,13 @@ private fun CurveChart(gamma: Float, speedSens: Float, accent: Color) {
             var prev = pt(0f, 0f)
             for (i in 1..40) {
                 val x = i / 40f
-                val y = x.pow(gamma) * (if (pass == 0) fast else 1f)
+                val baseY = if (wheelMode1to1 || coachMode) {
+                    val cubicW = if (coachMode) 0.30f else if (pass == 0) 0.30f else 0.15f
+                    (1f - cubicW) * x + cubicW * (x * x * x)
+                } else {
+                    x.pow(gamma)
+                }
+                val y = baseY * (if (pass == 0) fast else 1f)
                 val p = pt(x, y)
                 drawLine(if (pass == 0) VolvoIceBlue else accent, prev, p, if (pass == 0) 2.dp.toPx() else 3.dp.toPx(), StrokeCap.Round)
                 prev = p

@@ -208,9 +208,9 @@ class SteeringManager(context: Context) : SensorEventListener {
 
     private fun registerSafe(sensor: Sensor, handler: Handler) {
         try {
-            sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME, handler)
+            sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_FASTEST, 0, handler)
         } catch (_: SecurityException) {
-            sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL, handler)
+            sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME, handler)
         }
     }
 
@@ -401,7 +401,11 @@ class SteeringManager(context: Context) : SensorEventListener {
                         isBiasSampling = false
                         onBiasCalibrated?.invoke(bx, by, bz)
                     }
-                } else if (biasTracker.update(wx, wy, wz, lastLinearAccelError, dt)) {
+                } else if (biasTracker.update(
+                        wx, wy, wz, lastLinearAccelError, dt,
+                        gainScale = settings.autoZeroRecenterSensitivity
+                    )
+                ) {
                     estimatedBiasDegPerSec = biasTracker.biasZDegPerSec
                 }
 
@@ -463,7 +467,7 @@ class SteeringManager(context: Context) : SensorEventListener {
         val gz = filteredGravity[2]
         postureLabel = QuaternionSteeringMath.classifyPosture(gx, gy, gz)
 
-        if (hasHardwareGyro && compFilterInitialized && !isHapticVibrating && lastLinearAccelError < 1.0f) {
+        if (settings.gravityAnchorEnabled && hasHardwareGyro && compFilterInitialized && !isHapticVibrating && lastLinearAccelError < 1.0f) {
             val gain = if (gameRotHealthy) 0.008f else 0.022f
             compFilter.applyGravityCorrection(gx, gy, gz, gain)
         }
@@ -494,6 +498,14 @@ class SteeringManager(context: Context) : SensorEventListener {
 
         physicalAngleDeg = if (settings.invertSteering) -unclampedInputDeg else unclampedInputDeg
 
+        // Caster self-center assist: only active when user raises casterSpringStrength > 0% and truck rolls forward.
+        val caster = settings.casterSpringStrength.coerceIn(0f, 1f)
+        if (caster > 0.01f && currentSpeedKmh > 12f && abs(latestOmegaZDegPerSec) < 28f && abs(unclampedInputDeg) > 1.5f) {
+            val speedNorm = (currentSpeedKmh / 80f).coerceIn(0.15f, 1f)
+            val pullDeg = (unclampedInputDeg * caster * speedNorm * 0.012f).coerceIn(-0.45f, 0.45f)
+            angleBaseOffsetDeg -= pullDeg
+        }
+
         // Clamp ONLY the output mapped to the simulator wheel, NEVER the internal tracked angle!
         val clampedTarget = unclampedInputDeg.coerceIn(-halfLockDeg, halfLockDeg)
         val stictionDeg = if (isHapticVibrating) 0.45f else if (abs(latestOmegaZDegPerSec) < 1.8f) 0.15f else 0.0f
@@ -522,7 +534,7 @@ class SteeringManager(context: Context) : SensorEventListener {
                 lastHapticNotch = currentNotch
                 if (currentNotch > 0) onMicroHapticFeedback?.invoke()
             }
-            if (absAngle > 4.5f) {
+            if (absAngle > 6.0f) {
                 centerArmed = true
             } else if (centerArmed && absAngle < 1.5f) {
                 centerArmed = false
@@ -530,23 +542,32 @@ class SteeringManager(context: Context) : SensorEventListener {
             }
         }
 
-        if (settings.autoCancelBlinkers) {
-            if (isLeftBlinkerActive) {
-                if (totalAngle < -18.0f) leftBlinkerArmed = true
-                else if (leftBlinkerArmed && totalAngle > -4.0f) {
-                    leftBlinkerArmed = false
-                    onAutoCancelBlinker?.invoke(true)
-                }
-            } else leftBlinkerArmed = false
+        evaluateAutoCancelBlinker(totalAngle)
+    }
 
-            if (isRightBlinkerActive) {
-                if (totalAngle > 18.0f) rightBlinkerArmed = true
-                else if (rightBlinkerArmed && totalAngle < 4.0f) {
-                    rightBlinkerArmed = false
-                    onAutoCancelBlinker?.invoke(false)
-                }
-            } else rightBlinkerArmed = false
-        }
+    /** Evaluates automatic turn-signal cancel in GYRO, PAD, and SLIDE modes uniformly. */
+    fun updateTouchSteeringBlinkerCancel(touchNorm: Float) {
+        val effNorm = if (settings.invertSteering) -touchNorm else touchNorm
+        evaluateAutoCancelBlinker(effNorm * 45f)
+    }
+
+    private fun evaluateAutoCancelBlinker(totalAngle: Float) {
+        if (!settings.autoCancelBlinkers) return
+        if (isLeftBlinkerActive) {
+            if (totalAngle < -18.0f) leftBlinkerArmed = true
+            else if (leftBlinkerArmed && totalAngle > -4.0f) {
+                leftBlinkerArmed = false
+                onAutoCancelBlinker?.invoke(true)
+            }
+        } else leftBlinkerArmed = false
+
+        if (isRightBlinkerActive) {
+            if (totalAngle > 18.0f) rightBlinkerArmed = true
+            else if (rightBlinkerArmed && totalAngle < 4.0f) {
+                rightBlinkerArmed = false
+                onAutoCancelBlinker?.invoke(false)
+            }
+        } else rightBlinkerArmed = false
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
