@@ -557,6 +557,13 @@ class UdpCockpitClient(
         triggerUrgentFlush()
     }
 
+    fun clearHeldButtons() {
+        heldButtonsLo.set(0L)
+        heldButtonsHi.set(0L)
+        pulseExpiryMap.clear()
+        triggerUrgentFlush()
+    }
+
     fun triggerPulse(bitIndex: Int, durationMs: Long = 150L) {
         if (bitIndex !in 0..127) return
         pulseExpiryMap[bitIndex] = SystemClock.elapsedRealtime() + durationMs

@@ -23,11 +23,14 @@ class HapticEngineTest {
     @Test
     fun cooldownAndPriorityProtectCriticalAndConfirmCues() {
         assertTrue(HapticMath.shouldAcceptTrigger(HapticCue.COLLISION_IMPACT, 1000L, 0L, 980L, 0))
-        // Low-priority tick shortly after collision should yield so impact waveform isn't clipped
-        assertFalse(HapticMath.shouldAcceptTrigger(HapticCue.ROAD_SURFACE, 1030L, 800L, 1000L, HapticCue.COLLISION_IMPACT.priority))
-        // Trackpad move obeys 35ms cooldown
+        // Low-priority tick shortly after collision (within 220ms) should yield so impact waveform isn't clipped
+        assertFalse(HapticMath.shouldAcceptTrigger(HapticCue.ROAD_SURFACE, 1180L, 800L, 1000L, HapticCue.COLLISION_IMPACT.priority))
+        // Trackpad move obeys 45ms cooldown
         assertFalse(HapticMath.shouldAcceptTrigger(HapticCue.TRACKPAD_MOVE, 1020L, 1000L, 1000L, 0))
         assertTrue(HapticMath.shouldAcceptTrigger(HapticCue.TRACKPAD_MOVE, 1045L, 1000L, 1000L, 0))
+        // Road surface obeys 160ms cooldown so it never buzzes continuously
+        assertFalse(HapticMath.shouldAcceptTrigger(HapticCue.ROAD_SURFACE, 1100L, 1000L, 1000L, 0))
+        assertTrue(HapticMath.shouldAcceptTrigger(HapticCue.ROAD_SURFACE, 1160L, 1000L, 1000L, 0))
     }
 
     @Test

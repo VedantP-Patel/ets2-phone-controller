@@ -28,23 +28,23 @@ enum class HapticCue(
     ACTION_CANCEL(1, 60L, false, false),
     STEP_NOTCH(1, 35L, false, false),
 
-    PEDAL_ENGAGE(0, 40L, false, false),
-    PEDAL_NOTCH(0, 25L, false, false),
-    PEDAL_MAX(1, 80L, false, false),
-    PEDAL_ABS_HOT(1, 240L, false, false),
+    PEDAL_ENGAGE(0, 45L, false, false),
+    PEDAL_NOTCH(0, 35L, false, false),
+    PEDAL_MAX(1, 110L, false, false),
+    PEDAL_ABS_HOT(1, 450L, false, false),
 
-    STEER_NOTCH(0, 35L, false, false),
+    STEER_NOTCH(0, 45L, false, false),
     STEER_CENTER(1, 180L, false, false),
 
-    TRACKPAD_MOVE(0, 35L, false, false),
+    TRACKPAD_MOVE(0, 45L, false, false),
     TRACKPAD_LCLICK(1, 30L, false, false),
     TRACKPAD_RCLICK(1, 40L, false, false),
-    TRACKPAD_SCROLL(0, 35L, false, false),
+    TRACKPAD_SCROLL(0, 40L, false, false),
 
-    BLINKER_RELAY(0, 320L, false, false),
+    BLINKER_RELAY(0, 420L, false, false),
 
-    ROAD_SURFACE(0, 65L, true, false),
-    SUSPENSION_THUD(1, 75L, true, false),
+    ROAD_SURFACE(0, 160L, true, false),
+    SUSPENSION_THUD(1, 180L, true, false),
     COACH_JERK(1, 420L, true, false),
     GEAR_SHIFT(1, 120L, true, false),
     EV_MOTOR_READY(2, 400L, true, false),
@@ -104,7 +104,8 @@ object HapticMath {
             return false
         }
         // Protect higher-priority confirmation/warning/crash waveforms from being truncated immediately by low-priority ticks.
-        if (cue.priority < lastGlobalPriority && (nowMs - lastGlobalTimeMs) < 95L) {
+        val protectMs = if (lastGlobalPriority >= 2) 220L else 95L
+        if (cue.priority < lastGlobalPriority && (nowMs - lastGlobalTimeMs) < protectMs) {
             return false
         }
         return true
@@ -359,10 +360,10 @@ class CockpitHapticEngine(context: Context) {
         if (harshCoach) {
             val jerkNorm = (max(abs(telem.lateralG) / 0.45f, abs(telem.longitudinalG) / 0.50f)).coerceIn(0.45f, 1.0f)
             play(HapticCue.COACH_JERK, jerkNorm)
-        } else if (rumbleLarge in 35..229) {
-            play(HapticCue.SUSPENSION_THUD, (rumbleLarge / 225f).coerceIn(0.28f, 1.0f))
-        } else if (rumbleSmall > 28) {
-            play(HapticCue.ROAD_SURFACE, (rumbleSmall / 220f).coerceIn(0.22f, 0.9f))
+        } else if (rumbleLarge in 45..229) {
+            play(HapticCue.SUSPENSION_THUD, (rumbleLarge / 225f).coerceIn(0.32f, 1.0f))
+        } else if (rumbleSmall > 45) {
+            play(HapticCue.ROAD_SURFACE, ((rumbleSmall - 40f) / 180f).coerceIn(0.20f, 0.85f))
         }
 
         return peak > 15 || harshCoach
@@ -413,31 +414,7 @@ class CockpitHapticEngine(context: Context) {
             return buildFixedAmplitudeWaveform(cue, scale)
         }
 
-        // Tier 2: Variable-amplitude motor
-        // Use predefined OEM effects only when near nominal strength (0.8) so Haptic strength slider meaningfully scales amplitude.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && abs(strength - 0.8f) <= 0.08f) {
-            val predefined = when (cue) {
-                HapticCue.UI_TICK, HapticCue.HOLD_PROGRESS, HapticCue.PEDAL_ENGAGE,
-                HapticCue.PEDAL_NOTCH, HapticCue.STEER_NOTCH, HapticCue.TRACKPAD_MOVE,
-                HapticCue.TRACKPAD_SCROLL, HapticCue.BLINKER_RELAY, HapticCue.EV_SMOOTH_STOP ->
-                    VibrationEffect.EFFECT_TICK
-                HapticCue.SWITCH_CLICK, HapticCue.STEP_NOTCH, HapticCue.TRACKPAD_LCLICK,
-                HapticCue.STEER_CENTER ->
-                    VibrationEffect.EFFECT_CLICK
-                HapticCue.TRACKPAD_RCLICK, HapticCue.ACTION_CANCEL, HapticCue.OVERSPEED_WARN,
-                HapticCue.LOW_AIR_WARN, HapticCue.LOW_BATTERY_WARN, HapticCue.BUS_STOP_ARRIVAL,
-                HapticCue.EV_MOTOR_READY ->
-                    VibrationEffect.EFFECT_DOUBLE_CLICK
-                HapticCue.HOLD_CONFIRM, HapticCue.PEDAL_MAX, HapticCue.GEAR_SHIFT,
-                HapticCue.PARK_BRAKE_SNAP, HapticCue.TRAILER_LATCH ->
-                    VibrationEffect.EFFECT_HEAVY_CLICK
-                else -> null
-            }
-            if (predefined != null) {
-                return VibrationEffect.createPredefined(predefined)
-            }
-        }
-
+        // Tier 2: Variable-amplitude motor (continuous amplitude scaling across the full strength slider range)
         val amp: (Int) -> Int = { base ->
             HapticMath.scaleAmplitude((base * scale).roundToInt(), strength)
         }
@@ -577,8 +554,8 @@ class CockpitHapticEngine(context: Context) {
                 add(pTick(scale), 0.55f)
                 add(pClick(scale), 0.82f, 65)
             }
-            HapticCue.ROAD_SURFACE -> add(pSpin(scale), 0.42f)
-            HapticCue.SUSPENSION_THUD, HapticCue.COACH_JERK -> add(pThud(scale), 0.82f)
+            HapticCue.ROAD_SURFACE -> add(pLow(scale), 0.36f)
+            HapticCue.SUSPENSION_THUD, HapticCue.COACH_JERK -> add(pThud(scale), 0.78f)
             HapticCue.OVERSPEED_WARN -> {
                 add(pClick(scale), 0.72f)
                 add(pClick(scale), 0.72f, 65)

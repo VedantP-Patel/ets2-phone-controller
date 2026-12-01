@@ -51,6 +51,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -68,7 +70,11 @@ import com.ets2controller.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 enum class SteerMode { GYRO, PAD, SLIDE }
 
@@ -613,12 +619,23 @@ fun DesignCockpitScreen(
                         SteerMode.PAD -> {
                             val padSide: @Composable RowScope.(Boolean) -> Unit = { isPhysicalLeft ->
                                 val blinkerTile = if (isPhysicalLeft) turnLeft else turnRight
-                                Column(Modifier.width(sideW).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(
+                                    Modifier.width(sideW).fillMaxHeight(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
                                     blinkerTile(Modifier.fillMaxWidth().height(turnH))
-                                    PadWheel(halfLockDeg, settings.casterSpringStrength, accent, Modifier.fillMaxWidth().weight(1f)) { n ->
-                                        padNorm = n
-                                        onTouchSteerChange(n)
-                                        onLookChange(n * 0.25f, 0f)
+                                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                                        PadWheel(
+                                            halfRangeDeg = halfLockDeg,
+                                            casterSpringStrength = settings.casterSpringStrength,
+                                            accent = accent,
+                                            modifier = Modifier.sizeIn(maxWidth = 156.dp, maxHeight = 156.dp).fillMaxSize().aspectRatio(1f)
+                                        ) { n ->
+                                            padNorm = n
+                                            onTouchSteerChange(n)
+                                            onLookChange(n * 0.25f, 0f)
+                                        }
                                     }
                                 }
                             }
@@ -1047,7 +1064,7 @@ private fun WipersTile(modifier: Modifier, active: Boolean, ctx: TileCtx, onTap:
     })
 }
 
-/** Circular thumb steering pad: slide anywhere, shows touch anchor ring, springs back to zero. */
+/** Compact circular steering wheel: rotates 1:1 with thumb/finger around center, springs back to zero. */
 @Composable
 private fun PadWheel(
     halfRangeDeg: Float,
@@ -1057,18 +1074,17 @@ private fun PadWheel(
     onSteer: (Float) -> Unit
 ) {
     val anim = remember { Animatable(0f) }
-    var anchor by remember { mutableStateOf<Offset?>(null) }
+    var touchPos by remember { mutableStateOf<Offset?>(null) }
     val scope = rememberCoroutineScope()
     val cur by rememberUpdatedState(onSteer)
     val playCue = LocalHapticCue.current
     var centerArmed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        snapshotFlow { anim.value }.collect { raw ->
-            val shaped = slideCurve(raw)
-            cur(shaped)
-            if (anchor != null) {
-                if (abs(shaped) > 0.08f) centerArmed = true
-                else if (centerArmed && abs(shaped) < 0.03f) {
+        snapshotFlow { anim.value }.collect { steer ->
+            cur(steer)
+            if (touchPos != null) {
+                if (abs(steer) > 0.08f) centerArmed = true
+                else if (centerArmed && abs(steer) < 0.03f) {
                     centerArmed = false
                     playCue(HapticCue.STEER_CENTER, 0.85f)
                 }
@@ -1081,66 +1097,93 @@ private fun PadWheel(
         modifier = modifier.pointerInput(casterSpringStrength) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
-                val x0 = down.position.x
-                anchor = down.position
-                val halfW = (size.width / 2f).coerceAtLeast(1f)
-                while (true) {
-                    val ev = awaitPointerEvent()
-                    val ch = ev.changes.firstOrNull { it.id == down.id }
-                    if (ch == null || !ch.pressed) break
-                    val n = ((ch.position.x - x0) / halfW).coerceIn(-1f, 1f)
-                    scope.launch { anim.snapTo(n) }
-                    ch.consume()
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val deadR = 14.dp.toPx()
+                val horizScale = (size.width * 0.45f).coerceAtLeast(1f)
+                var currentNorm = anim.value.coerceIn(-1f, 1f)
+                var prevPos = down.position
+                var prevAngle: Float? = if (hypot(down.position.x - cx, down.position.y - cy) >= deadR) {
+                    atan2(down.position.y - cy, down.position.x - cx)
+                } else {
+                    null
                 }
-                anchor = null
-                val springStiff = Spring.StiffnessMedium + casterSpringStrength.coerceIn(0f, 1f) * 800f
-                scope.launch { anim.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = springStiff)) }
+                touchPos = down.position
+                try {
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ch = ev.changes.firstOrNull { it.id == down.id }
+                        if (ch == null || !ch.pressed) break
+                        val pos = ch.position
+                        touchPos = pos
+                        val dist = hypot(pos.x - cx, pos.y - cy)
+                        if (dist >= deadR) {
+                            val curAngle = atan2(pos.y - cy, pos.x - cx)
+                            val pAng = prevAngle
+                            if (pAng != null) {
+                                val deltaRad = atan2(sin(curAngle - pAng), cos(curAngle - pAng))
+                                currentNorm = (currentNorm + (deltaRad / Math.PI.toFloat())).coerceIn(-1f, 1f)
+                            }
+                            prevAngle = curAngle
+                        } else {
+                            prevAngle = null
+                            currentNorm = (currentNorm + ((pos.x - prevPos.x) / horizScale)).coerceIn(-1f, 1f)
+                        }
+                        prevPos = pos
+                        scope.launch { anim.snapTo(currentNorm) }
+                        ch.consume()
+                    }
+                } finally {
+                    touchPos = null
+                    val springStiff = Spring.StiffnessMedium + casterSpringStrength.coerceIn(0f, 1f) * 800f
+                    scope.launch { anim.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = springStiff)) }
+                }
             }
         },
-        borderColor = if (anchor != null) accent else CockpitBorderStrong
+        borderColor = if (touchPos != null) accent else CockpitBorderStrong
     ) {
-        val steer = slideCurve(anim.value)
-        Canvas(Modifier.fillMaxSize().padding(10.dp)) {
+        val steer = anim.value
+        Canvas(Modifier.fillMaxSize().padding(8.dp)) {
             val r = size.minDimension / 2f * 0.9f
             val c = Offset(size.width / 2f, size.height / 2f)
-            drawCircle(CockpitDeep, r + 4.dp.toPx(), c)
-            drawCircle(CockpitBorder, r + 4.dp.toPx(), c, style = Stroke(2.dp.toPx()))
+            drawCircle(CockpitDeep, r + 3.dp.toPx(), c)
+            drawCircle(CockpitBorder, r + 3.dp.toPx(), c, style = Stroke(2.dp.toPx()))
             for (i in 0 until 24) {
                 val a = Math.toRadians(i * 15.0 - 90.0)
-                val r0 = r - if (i % 3 == 0) 12.dp.toPx() else 8.dp.toPx()
+                val r0 = r - if (i % 3 == 0) 10.dp.toPx() else 6.dp.toPx()
                 drawLine(
                     CockpitBorderStrong,
                     Offset(c.x + (r0 * Math.cos(a)).toFloat(), c.y + (r0 * Math.sin(a)).toFloat()),
-                    Offset(c.x + ((r + 3.dp.toPx()) * Math.cos(a)).toFloat(), c.y + ((r + 3.dp.toPx()) * Math.sin(a)).toFloat()),
-                    2.dp.toPx(), StrokeCap.Round
+                    Offset(c.x + ((r + 2.dp.toPx()) * Math.cos(a)).toFloat(), c.y + ((r + 2.dp.toPx()) * Math.sin(a)).toFloat()),
+                    1.5.dp.toPx(), StrokeCap.Round
                 )
             }
             val rr = r * 0.78f
-            drawCircle(CockpitBorder, rr, c, style = Stroke(10.dp.toPx()))
+            drawCircle(CockpitBorder, rr, c, style = Stroke(8.dp.toPx()))
             drawArc(accent, -90f, steer * 180f, false, Offset(c.x - rr, c.y - rr),
-                androidx.compose.ui.geometry.Size(rr * 2f, rr * 2f), style = Stroke(10.dp.toPx(), cap = StrokeCap.Round))
+                androidx.compose.ui.geometry.Size(rr * 2f, rr * 2f), style = Stroke(8.dp.toPx(), cap = StrokeCap.Round))
             val ang = Math.toRadians(-90.0 + steer * 180.0)
             val dot = Offset(c.x + (rr * Math.cos(ang)).toFloat(), c.y + (rr * Math.sin(ang)).toFloat())
-            drawCircle(accent.copy(alpha = 0.25f), 17.dp.toPx(), dot)
-            drawCircle(accent, 8.dp.toPx(), dot)
+            drawCircle(accent.copy(alpha = 0.25f), 14.dp.toPx(), dot)
+            drawCircle(accent, 6.5.dp.toPx(), dot)
             rotate(steer * 180f, pivot = c) {
-                drawCircle(TextMuted, r * 0.44f, c, style = Stroke(5.dp.toPx()))
-                drawCircle(accent, 4.dp.toPx(), Offset(c.x, c.y - r * 0.44f))
+                drawCircle(TextMuted, r * 0.44f, c, style = Stroke(4.dp.toPx()))
+                drawCircle(accent, 3.5.dp.toPx(), Offset(c.x, c.y - r * 0.44f))
             }
-            anchor?.let { aPos ->
-                val padPx = 10.dp.toPx()
-                val localA = Offset(
-                    (aPos.x - padPx).coerceIn(0f, size.width),
-                    (aPos.y - padPx).coerceIn(0f, size.height)
+            touchPos?.let { tPos ->
+                val padPx = 8.dp.toPx()
+                val localT = Offset(
+                    (tPos.x - padPx).coerceIn(0f, size.width),
+                    (tPos.y - padPx).coerceIn(0f, size.height)
                 )
-                drawCircle(TextBright.copy(alpha = 0.22f), 12.dp.toPx(), localA, style = Stroke(1.5.dp.toPx()))
-                drawCircle(TextBright.copy(alpha = 0.55f), 3.dp.toPx(), localA)
+                drawCircle(TextBright.copy(alpha = 0.25f), 10.dp.toPx(), localT, style = Stroke(1.5.dp.toPx()))
+                drawCircle(TextBright.copy(alpha = 0.65f), 3.dp.toPx(), localT)
             }
         }
-        Text("%+d\u00B0".format((steer * halfRangeDeg).roundToInt()), color = TextBright, fontSize = 22.sp,
+        Text("%+d\u00B0".format((steer * halfRangeDeg).roundToInt()), color = TextBright, fontSize = 17.sp,
             fontWeight = FontWeight.Black, modifier = Modifier.align(Alignment.Center))
-        Text("SLIDE ANYWHERE \u00B7 SPRINGS TO 0", color = TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Medium,
-            letterSpacing = 0.6.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp))
+        Text("TURN WHEEL \u00B7 0", color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Medium,
+            letterSpacing = 0.5.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp))
     }
 }
 
@@ -1302,13 +1345,35 @@ private fun Dash(
                 )
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                     modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onCycleUnit).padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
+                    val speedFontSize = if (compact) 30.sp else 40.sp
                     Text(
-                        "$speedShown", color = speedColor, fontSize = if (compact) 34.sp else 50.sp, fontWeight = FontWeight.Black,
-                        lineHeight = if (compact) 34.sp else 50.sp
+                        "$speedShown",
+                        color = speedColor,
+                        fontSize = speedFontSize,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        softWrap = false,
+                        style = TextStyle(
+                            lineHeight = speedFontSize,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        )
                     )
-                    Text(speedUnit, color = TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
+                    Text(
+                        speedUnit,
+                        color = TextMuted,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.7.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        style = TextStyle(
+                            lineHeight = 11.sp,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        )
+                    )
                 }
                 Box(
                     Modifier.size(if (compact) 36.dp else 46.dp)

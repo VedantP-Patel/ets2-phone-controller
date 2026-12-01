@@ -524,6 +524,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        udpClient?.clearHeldButtons()
+        if (volDownDidRegrip) {
+            volDownDidRegrip = false
+            steeringManager.setRegripClutch(false)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            udpClient?.clearHeldButtons()
+            if (volDownDidRegrip) {
+                volDownDidRegrip = false
+                steeringManager.setRegripClutch(false)
+            }
+        }
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val mode = liveVolumeKeyMode
         if (mode == "OFF") return super.onKeyDown(keyCode, event)

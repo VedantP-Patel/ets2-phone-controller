@@ -1847,10 +1847,10 @@ SCSAPI_VOID onTelemAccel(const scs_string_t, const scs_u32_t, const scs_value_t*
     const float gPeak   = std::max(std::abs(latG), std::abs(longG));
     const float gLarge  = (gPeak > 28.0f) ? std::min(255.0f, (gPeak - 28.0f) * 4.5f) : 0.0f;
 
-    // EVs omit diesel engine-block idle rumble so tire/road texture stands out cleanly.
+    // Only emit subtle drivetrain shudder under high load / near redline so smooth highway cruise stays quiet.
     const float drivetrainRumble = isEv
-        ? (g_telem.effThrottle > 0.65f ? g_telem.effThrottle * 24.0f : 0.0f)
-        : (rpmNorm * 55.0f);
+        ? (g_telem.effThrottle > 0.85f && g_telem.pkt.speedKmh < 35.0f ? 28.0f : 0.0f)
+        : (rpmNorm > 0.86f ? (rpmNorm - 0.86f) * 260.0f : 0.0f);
     const float combinedSmall = std::max(drivetrainRumble, g_telem.surfaceRumbleLevel);
     const float combinedLarge = std::max({gLarge, g_telem.suspRumblePeak, g_telem.collisionShockPeak});
     g_telem.pkt.rumbleSmall = static_cast<uint8_t>(std::clamp(combinedSmall, 0.0f, 255.0f));

@@ -146,6 +146,14 @@ fun DTile(
     val curPress by rememberUpdatedState(onPressChanged)
     val curUp by rememberUpdatedState(onSwipeUp)
     val curDown by rememberUpdatedState(onSwipeDown)
+    DisposableEffect(Unit) {
+        onDispose {
+            if (pressed) {
+                pressed = false
+                curPress?.invoke(false)
+            }
+        }
+    }
     val reduceMotion = LocalReduceMotion.current
     val ripple = remember { Animatable(0f) }
     val flash: () -> Unit = {
@@ -237,33 +245,38 @@ fun DTile(
                         }
                     } else null
                     val swipePx = 36.dp.toPx()
-                    while (true) {
-                        val ev = awaitPointerEvent()
-                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                        val p = ch.position
-                        val inside = p.x >= 0f && p.y >= 0f && p.x <= size.width && p.y <= size.height
-                        if (!inside && slideOffCancel && curPress == null) cancelled = true
-                        if (!ch.pressed) {
-                            val dy = p.y - down.position.y
-                            val dx = p.x - down.position.x
-                            if (!fired && !guarded && curPress == null) {
-                                when {
-                                    curUp != null && dy < -swipePx && abs(dy) > abs(dx) -> { playCue(HapticCue.SWITCH_CLICK, 0.9f); curUp?.invoke(); flash() }
-                                    curDown != null && dy > swipePx && abs(dy) > abs(dx) -> { playCue(HapticCue.SWITCH_CLICK, 0.9f); curDown?.invoke(); flash() }
-                                    !cancelled && inside -> { curTap(); flash() }
-                                    cancelled -> playCue(HapticCue.ACTION_CANCEL, 0.8f)
+                    try {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            val p = ch.position
+                            val inside = p.x >= 0f && p.y >= 0f && p.x <= size.width && p.y <= size.height
+                            if (!inside && slideOffCancel && curPress == null) cancelled = true
+                            if (!ch.pressed) {
+                                val dy = p.y - down.position.y
+                                val dx = p.x - down.position.x
+                                if (!fired && !guarded && curPress == null) {
+                                    when {
+                                        curUp != null && dy < -swipePx && abs(dy) > abs(dx) -> { playCue(HapticCue.SWITCH_CLICK, 0.9f); curUp?.invoke(); flash() }
+                                        curDown != null && dy > swipePx && abs(dy) > abs(dx) -> { playCue(HapticCue.SWITCH_CLICK, 0.9f); curDown?.invoke(); flash() }
+                                        !cancelled && inside -> { curTap(); flash() }
+                                        cancelled -> playCue(HapticCue.ACTION_CANCEL, 0.8f)
+                                    }
+                                } else if (guarded && !fired && cancelled) {
+                                    playCue(HapticCue.ACTION_CANCEL, 0.8f)
                                 }
-                            } else if (guarded && !fired && cancelled) {
-                                playCue(HapticCue.ACTION_CANCEL, 0.8f)
+                                break
                             }
-                            break
+                            ch.consume()
                         }
-                        ch.consume()
+                    } finally {
+                        job?.cancel()
+                        hold = 0f
+                        if (pressed) {
+                            pressed = false
+                            curPress?.invoke(false)
+                        }
                     }
-                    job?.cancel()
-                    hold = 0f
-                    pressed = false
-                    curPress?.invoke(false)
                 }
             },
         contentAlignment = Alignment.Center

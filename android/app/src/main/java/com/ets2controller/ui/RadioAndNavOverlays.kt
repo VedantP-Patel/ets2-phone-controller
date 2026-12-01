@@ -776,6 +776,16 @@ private fun HoldActionPill(
     onTap: () -> Unit
 ) {
     var pressed by remember { mutableStateOf(false) }
+    val curHold by rememberUpdatedState(onHold)
+    val curTap by rememberUpdatedState(onTap)
+    DisposableEffect(Unit) {
+        onDispose {
+            if (pressed) {
+                pressed = false
+                curHold(false)
+            }
+        }
+    }
     Row(
         modifier = Modifier
             .height(36.dp)
@@ -784,16 +794,30 @@ private fun HoldActionPill(
             .border(1.dp, if (pressed) TextBright else CockpitBorder, RoundedCornerShape(8.dp))
             .pointerInput(Unit) {
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downTimeMs = System.currentTimeMillis()
                     pressed = true
-                    onHold(true)
-                    onTap()
-                    while (true) {
-                        val ev = awaitPointerEvent()
-                        if (ev.changes.all { !it.pressed }) break
+                    curHold(true)
+                    var releasedCleanly = false
+                    try {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == down.id }
+                            if (ch == null || !ch.pressed) {
+                                releasedCleanly = ev.changes.all { !it.pressed }
+                                break
+                            }
+                            ch.consume()
+                        }
+                    } finally {
+                        if (pressed) {
+                            pressed = false
+                            curHold(false)
+                        }
                     }
-                    pressed = false
-                    onHold(false)
+                    if (releasedCleanly && (System.currentTimeMillis() - downTimeMs) < 220L) {
+                        curTap()
+                    }
                 }
             }
             .padding(horizontal = 11.dp),
