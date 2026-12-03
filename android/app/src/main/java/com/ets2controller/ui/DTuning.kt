@@ -202,7 +202,9 @@ fun DTuningScreen(
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Label("VEHICLE PROFILE")
-                                    Seg(listOf("Truck", "Coach"), if (s.coachMode) 1 else 0, accent) { s = s.copy(coachMode = it == 1) }
+                                    Seg(listOf("Truck", "Coach"), if (s.coachMode) 1 else 0, accent) {
+                                        s = s.copy(coachMode = it == 1, autoDetectCoachMode = false)
+                                    }
                                     Toggle("Auto-detect Coach job", "Switches to Coach mode automatically when driving a passenger route", s.autoDetectCoachMode, accent) { s = s.copy(autoDetectCoachMode = it) }
                                     Label("POWERTRAIN (TRUCK & COACH)")
                                     val ptModes = listOf("AUTO", "DIESEL", "ELECTRIC")

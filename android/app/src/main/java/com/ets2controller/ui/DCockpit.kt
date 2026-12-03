@@ -223,7 +223,7 @@ fun DesignCockpitScreen(
     val parkWarn = t.isParkBrake && t.speedKmh > 3f
     val gearText = when {
         t.gear == 0 -> "N"
-        t.gear < 0 -> "R"
+        t.gear < 0 -> "R${-t.gear}"
         isEv && t.forwardGears <= 2 -> "D"
         isEv -> "E${t.gear}"
         isAuto -> "D${t.gear}"
@@ -268,6 +268,31 @@ fun DesignCockpitScreen(
         mode = m
         padNorm = 0f
         onTouchSteerChange(if (m == SteerMode.GYRO) null else 0f)
+    }
+    val favStations = remember(radioStations) { radioStations.filter { it.isFavorite } }
+    val stepRadio: (Int) -> Unit = { delta ->
+        if (usePhoneStream) {
+            if (radioStations.isNotEmpty()) {
+                val curPos = radioStations.indexOfFirst { it.index == streamStation?.index }.let { if (it < 0) 0 else it }
+                val nextPos = (curPos + delta).mod(radioStations.size)
+                onPlayStreamStation(radioStations[nextPos])
+            }
+        } else {
+            if (favStations.isNotEmpty()) {
+                val curFavPos = favStations.indexOfFirst { it.index == ets2StationIdx }.let { if (it < 0) 0 else it }
+                val nextFavPos = (curFavPos + delta).mod(favStations.size)
+                ets2StationIdx = favStations[nextFavPos].index
+            }
+            pulse(if (delta > 0) 15 else 16)
+        }
+    }
+    val toggleRadioPlay: () -> Unit = {
+        if (usePhoneStream) {
+            onToggleStreamPlayPause()
+        } else {
+            radioOn = !radioOn
+            pulse(60) // radiotoggle: direct Play/Pause while driving without pausing ETS2
+        }
     }
 
     BackHandler(enabled = showMore || showDock || showData || showTuning || showConn || showRadio || showUiNav) {
@@ -346,33 +371,12 @@ fun DesignCockpitScreen(
                             )
                         }
                     }
-                    val stepRadio: (Int) -> Unit = { delta ->
-                        if (usePhoneStream) {
-                            if (radioStations.isNotEmpty()) {
-                                val curPos = radioStations.indexOfFirst { it.index == streamStation?.index }.let { if (it < 0) 0 else it }
-                                val nextPos = (curPos + delta).mod(radioStations.size)
-                                onPlayStreamStation(radioStations[nextPos])
-                            }
-                        } else {
-                            if (radioStations.isNotEmpty()) {
-                                ets2StationIdx = (ets2StationIdx + delta).mod(radioStations.size)
-                            }
-                            pulse(if (delta > 0) 15 else 16)
-                        }
-                    }
-                    val toggleRadioPlay: () -> Unit = {
-                        if (usePhoneStream) {
-                            onToggleStreamPlayPause()
-                        } else {
-                            radioOn = !radioOn
-                            pulse(60) // radiotoggle: direct Play/Pause while driving without pausing ETS2
-                        }
-                    }
                     val activeRadioPlaying = if (usePhoneStream) streamPlaying else radioOn
                     val activeStationName = when {
                         usePhoneStream -> streamStation?.name ?: radioStations.firstOrNull()?.name ?: "PHONE STREAM"
-                        radioOn -> radioStations.getOrNull(ets2StationIdx)?.name ?: "ETS2 RADIO ON"
-                        radioStations.isNotEmpty() -> radioStations.getOrNull(ets2StationIdx)?.name ?: "CAB RADIO"
+                        favStations.isNotEmpty() -> radioStations.firstOrNull { it.index == ets2StationIdx }?.name ?: favStations.first().name
+                        radioOn -> "ETS2 RADIO ON"
+                        radioStations.isNotEmpty() -> "MARK \u2605 IN ETS2"
                         else -> if (isNarrow) "RADIO" else "TAP FOR RADIO"
                     }
                     DCard(modifier = Modifier.weight(1.45f).fillMaxHeight()) {
@@ -793,7 +797,7 @@ fun DesignCockpitScreen(
             val overlayExit = if (settings.reduceMotion) ExitTransition.None else fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.97f)
 
             val toggleCoachMode: (Boolean) -> Unit = { enableCoach ->
-                onSaveSettings(settings.copy(coachMode = enableCoach))
+                onSaveSettings(settings.copy(coachMode = enableCoach, autoDetectCoachMode = false))
             }
             val updateActiveDockBits: (List<Int>) -> Unit = { newBits ->
                 onSaveSettings(
@@ -890,35 +894,22 @@ fun DesignCockpitScreen(
                     onSelectStation = { st ->
                         if (usePhoneStream) {
                             onPlayStreamStation(st)
-                        } else {
-                            val delta = st.index - ets2StationIdx
+                        } else if (st.isFavorite && favStations.isNotEmpty()) {
+                            val curFavPos = favStations.indexOfFirst { it.index == ets2StationIdx }.let { if (it < 0) 0 else it }
+                            val targetFavPos = favStations.indexOfFirst { it.index == st.index }
+                            val delta = if (targetFavPos >= 0) targetFavPos - curFavPos else 0
                             ets2StationIdx = st.index
-                            if (delta in -12..12 && delta != 0) onStepEts2Radio(delta)
-                            else pulse(if (delta >= 0) 15 else 16)
-                        }
-                    },
-                    onPrev = {
-                        if (usePhoneStream && radioStations.isNotEmpty()) {
-                            val curPos = radioStations.indexOfFirst { it.index == streamStation?.index }.let { if (it < 0) 0 else it }
-                            onPlayStreamStation(radioStations[(curPos - 1).mod(radioStations.size)])
+                            if (delta != 0) onStepEts2Radio(delta)
+                            else pulse(60)
                         } else {
-                            if (radioStations.isNotEmpty()) ets2StationIdx = (ets2StationIdx - 1).mod(radioStations.size)
-                            pulse(16)
+                            // ETS2 radionext/radioprev only cycles Favorites; play non-favorites directly via Phone Stream
+                            onToggleRadioMode(true)
+                            onPlayStreamStation(st)
                         }
                     },
-                    onPlayPause = {
-                        if (usePhoneStream) onToggleStreamPlayPause()
-                        else { radioOn = !radioOn; pulse(60) }
-                    },
-                    onNext = {
-                        if (usePhoneStream && radioStations.isNotEmpty()) {
-                            val curPos = radioStations.indexOfFirst { it.index == streamStation?.index }.let { if (it < 0) 0 else it }
-                            onPlayStreamStation(radioStations[(curPos + 1).mod(radioStations.size)])
-                        } else {
-                            if (radioStations.isNotEmpty()) ets2StationIdx = (ets2StationIdx + 1).mod(radioStations.size)
-                            pulse(15)
-                        }
-                    },
+                    onPrev = { stepRadio(-1) },
+                    onPlayPause = { toggleRadioPlay() },
+                    onNext = { stepRadio(1) },
                     onEts2VolDown = { pulse(62) },
                     onEts2VolUp = { pulse(61) },
                     onEts2Fav = { pulse(63) },

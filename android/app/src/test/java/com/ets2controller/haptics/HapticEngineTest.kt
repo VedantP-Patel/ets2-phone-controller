@@ -99,4 +99,14 @@ class HapticEngineTest {
         val highMs = HapticMath.scalePulseMs(22L, highScale, minMs = 10L, maxMs = 40L)
         assertTrue("High strength pulse ($highMs ms) must exceed low strength pulse ($lowMs ms)", highMs > lowMs)
     }
+
+    @Test
+    fun coachVehicleFlagsWorkIndependentlyOfActiveBusJob() {
+        val coachTelem = TruckTelemetryV2(evFlags = CockpitProtocol.EV_FLAG_COACH_VEHICLE)
+        val coachSched = TripSchedule(flags = CockpitProtocol.SCHEDULE_FLAG_COACH_VEHICLE)
+        assertTrue(coachTelem.isCoachVehicle)
+        assertTrue(coachSched.isCoachVehicle)
+        assertFalse(TruckTelemetryV2().isCoachVehicle)
+        assertFalse(TripSchedule().isCoachVehicle)
+    }
 }

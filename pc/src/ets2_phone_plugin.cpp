@@ -81,6 +81,7 @@ struct LiveTelemetryCache {
     bool     hasAdblueTank        = true;
     bool     configEvMatched      = false;
     bool     physicsEvConfirmed   = false;
+    bool     configCoachMatched   = false;
     float    oilPressurePsi       = 0.0f;
     float    effThrottle          = 0.0f;
     float    effBrake             = 0.0f;
@@ -521,8 +522,18 @@ void loadRadioStations() {
         parsed.push_back(RadioStationEntry{std::move(payload), bitrate, flags});
     }
 
-    std::lock_guard<std::mutex> lock(g_radioMtx);
-    g_radioStations = std::move(parsed);
+    size_t favCount = 0;
+    for (const auto& s : parsed) {
+        if ((s.flags & RADIO_FLAG_FAVORITE) != 0) ++favCount;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_radioMtx);
+        g_radioStations = std::move(parsed);
+    }
+    char rMsg[144];
+    std::snprintf(rMsg, sizeof(rMsg), "[ETS2Phone] Synced %zu radio stations (%zu favorites) from live_streams.sii.",
+                  g_radioStations.size(), favCount);
+    logInfo(rMsg);
 }
 
 void buildRadioRowPacket(uint16_t idx, uint16_t total, const RadioStationEntry& e, std::vector<uint8_t>& out) {
@@ -561,6 +572,7 @@ void buildTripSchedulePacket(std::vector<uint8_t>& out) {
             if (g_classicUi.load(std::memory_order_relaxed))      schedFlags |= SCHEDULE_FLAG_CLASSIC_UI;
         }
         if (g_telem.isEvLocked()) schedFlags |= SCHEDULE_FLAG_EV_POWERTRAIN;
+        if (g_telem.configCoachMatched || g_telem.scheduleMode == SCHEDULE_MODE_BUS) schedFlags |= SCHEDULE_FLAG_COACH_VEHICLE;
         hdr.flags = schedFlags;
 
         uint8_t count = 0;
@@ -1250,11 +1262,11 @@ void networkWorker() {
         if (radioSending && g_ctrl.hasClient.load(std::memory_order_relaxed)) {
             const bool isTcp = (activeTransport == ActiveTransport::TCP);
             const auto sinceBurstMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastRadioBurst).count();
-            if (isTcp || sinceBurstMs >= 20) {
+            if (isTcp || sinceBurstMs >= 15) {
                 lastRadioBurst = now;
                 std::lock_guard<std::mutex> rlock(g_radioMtx);
                 const size_t total = g_radioStations.size();
-                const size_t step = isTcp ? 16 : 4;
+                const size_t step = isTcp ? 16 : 2;
                 const size_t burstEnd = std::min(total, radioSendCursor + step);
                 for (size_t idx = radioSendCursor; idx < burstEnd; ++idx) {
                     buildRadioRowPacket(static_cast<uint16_t>(idx), static_cast<uint16_t>(total), g_radioStations[idx], radioPktBuf);
@@ -1505,9 +1517,26 @@ SCSAPI_VOID onConfiguration(const scs_event_t, const void* const eventInfo, cons
         return false;
     };
 
+    auto containsCoachToken = [](std::string s) {
+        for (char& ch : s) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
+        }
+        static constexpr const char* kCoachTokens[] = {
+            "coach", "bus", "tourismo", "travego", "intouro", "citaro", "setra",
+            "lions_coach", "irizar", "marcopolo", "touring", "volvo_9700", "volvo_9900",
+            "neoplan", "skyliner", "cityliner", "tourliner", "temsa", "otokar",
+            "yutong", "futura", "magelys", "evadys", "crossway"
+        };
+        for (const char* tok : kCoachTokens) {
+            if (s.find(tok) != std::string::npos) return true;
+        }
+        return false;
+    };
+
     bool hasAttrs = (info->attributes && info->attributes[0].name != nullptr);
     g_telem.physicsEvConfirmed = false;
     g_telem.configEvMatched = false;
+    g_telem.configCoachMatched = false;
     g_telem.fuelCapacityReported = false;
     g_telem.fuelCapacityLiters = 0.0f;
     g_telem.observedMaxFuel = 0.0f;
@@ -1555,6 +1584,9 @@ SCSAPI_VOID onConfiguration(const scs_event_t, const void* const eventInfo, cons
     if (containsEvToken(identCombined)) {
         g_telem.configEvMatched = true;
     }
+    if (containsCoachToken(identCombined)) {
+        g_telem.configCoachMatched = true;
+    }
     if (!g_telem.hasAdblueTank) {
         g_telem.pkt.adbluePercent = 255;
         g_telem.pkt.evFlags |= EV_FLAG_ADBLUE_NONE;
@@ -1565,6 +1597,11 @@ SCSAPI_VOID onConfiguration(const scs_event_t, const void* const eventInfo, cons
         g_telem.pkt.evFlags |= EV_FLAG_POWERTRAIN_BEV;
     } else {
         g_telem.pkt.evFlags &= ~EV_FLAG_POWERTRAIN_BEV;
+    }
+    if (g_telem.configCoachMatched || g_telem.scheduleMode == SCHEDULE_MODE_BUS) {
+        g_telem.pkt.evFlags |= EV_FLAG_COACH_VEHICLE;
+    } else {
+        g_telem.pkt.evFlags &= ~EV_FLAG_COACH_VEHICLE;
     }
     g_telem.scheduleDirty = true;
 }

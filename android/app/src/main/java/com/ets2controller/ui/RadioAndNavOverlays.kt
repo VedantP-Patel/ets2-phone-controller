@@ -330,6 +330,13 @@ fun DRadioOverlay(
                 HoldActionPill(icon = "minus", label = "VOL -", tint = TextBright, onHold = { h -> onHoldVolume(62, h) }, onTap = onEts2VolDown)
                 HoldActionPill(icon = "plus", label = "VOL +", tint = TextBright, onHold = { h -> onHoldVolume(61, h) }, onTap = onEts2VolUp)
                 SmallActionPill(icon = "star", label = "FAV", tint = accent, onClick = onEts2Fav)
+                Text(
+                    "PREV/NEXT: \u2605 FAVS \u00B7 TAP ANY: PHONE",
+                    color = TextMuted,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
                 Spacer(Modifier.weight(1f))
                 SmallActionPill(icon = "play", label = "WAKE ETS2", tint = DarkBackground, bg = ConnectedGreen, onClick = onWakeEts2Radio)
                 SmallActionPill(icon = "list", label = "ETS2 UI", tint = TextMuted, onClick = onOpenEts2RadioScreen)

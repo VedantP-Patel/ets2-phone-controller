@@ -52,20 +52,23 @@ class OneEuroFilter(
     }
 
     fun filter(x: Float, timestampSec: Double): Float {
+        var elapsedSec = 1.0f / freq.coerceIn(20.0f, 500.0f)
         if (hasLastTime) {
-            val elapsed = (timestampSec - lastTime).coerceIn(0.001, 0.05)
-            // Smooth frequency estimate so OS scheduling jitter doesn't spike rawDx
-            val instantFreq = (1.0 / elapsed).toFloat()
-            freq = 0.8f * freq + 0.2f * instantFreq
+            val rawElapsed = (timestampSec - lastTime).toFloat()
+            if (rawElapsed in 0.001f..0.04f) {
+                elapsedSec = rawElapsed
+                val instantFreq = 1.0f / rawElapsed
+                freq = 0.85f * freq + 0.15f * instantFreq
+            }
         }
         lastTime = timestampSec
         hasLastTime = true
 
-        // True instantaneous derivative from raw input delta (zero lag feedback)
-        val rawDx = if (xFilter.hasValue) (x - lastRawX) * freq else 0.0f
+        // True instantaneous derivative from raw input delta (guarded against large dt gaps)
+        val rawDx = if (xFilter.hasValue && elapsedSec > 0.0005f) (x - lastRawX) / elapsedSec else 0.0f
         lastRawX = x
 
-        val dx = rawDx.coerceIn(-500.0f, 500.0f)
+        val dx = rawDx.coerceIn(-450.0f, 450.0f)
         val edx = dxFilter.filter(dx, computeAlpha(dcutoff))
 
         val cutoff = (mincutoff + beta * abs(edx)).coerceIn(mincutoff, 25.0f)

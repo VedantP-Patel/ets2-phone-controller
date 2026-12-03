@@ -90,6 +90,7 @@ data class TruckTelemetryV2(
     val hasNoAdblue: Boolean get() = adbluePercent == 255 || (evFlags and CockpitProtocol.EV_FLAG_ADBLUE_NONE) != 0
     val isTractionMotorActive: Boolean get() = (evFlags and CockpitProtocol.EV_FLAG_MOTOR_ACTIVE) != 0 || isEngineRunning
     val isScsLowEnergyWarn: Boolean get() = (evFlags and CockpitProtocol.EV_FLAG_FUEL_LOW_SCS) != 0 || fuelPercent in 1..15
+    val isCoachVehicle: Boolean get() = (evFlags and CockpitProtocol.EV_FLAG_COACH_VEHICLE) != 0
 }
 
 data class DecodedTelemetryFrame(
@@ -135,6 +136,7 @@ data class TripSchedule(
     val isCoachSupportedByGame: Boolean get() = !isVersionCapsKnown || (flags and CockpitProtocol.SCHEDULE_FLAG_COACH_SUPPORTED) != 0
     val isClassicUiGame: Boolean get() = isVersionCapsKnown && (flags and CockpitProtocol.SCHEDULE_FLAG_CLASSIC_UI) != 0
     val isEvPowertrain: Boolean get() = (flags and CockpitProtocol.SCHEDULE_FLAG_EV_POWERTRAIN) != 0
+    val isCoachVehicle: Boolean get() = (flags and CockpitProtocol.SCHEDULE_FLAG_COACH_VEHICLE) != 0
 }
 
 data class TrailPoint(
@@ -191,12 +193,14 @@ object CockpitProtocol {
     const val SCHEDULE_FLAG_COACH_SUPPORTED = 1 shl 1
     const val SCHEDULE_FLAG_CLASSIC_UI = 1 shl 2
     const val SCHEDULE_FLAG_EV_POWERTRAIN = 1 shl 3
+    const val SCHEDULE_FLAG_COACH_VEHICLE = 1 shl 4
 
     const val EV_FLAG_POWERTRAIN_BEV = 1 shl 0
     const val EV_FLAG_REGEN_ACTIVE = 1 shl 1
     const val EV_FLAG_ADBLUE_NONE = 1 shl 2
     const val EV_FLAG_MOTOR_ACTIVE = 1 shl 3
     const val EV_FLAG_FUEL_LOW_SCS = 1 shl 4
+    const val EV_FLAG_COACH_VEHICLE = 1 shl 5
 
     fun computeXor(buf: ByteArray, dataLen: Int, offset: Int = 0): Byte {
         var cs = 0

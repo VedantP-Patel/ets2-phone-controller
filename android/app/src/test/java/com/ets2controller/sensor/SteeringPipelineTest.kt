@@ -141,4 +141,19 @@ class SteeringPipelineTest {
         )
         assertEquals(45.0f, liftedSteer, 2.0f)
     }
+
+    @Test
+    fun incrementalTwistHandlesLargePitchAndMultiTurnWithoutSingularitySnap() {
+        var q = Quat.IDENTITY
+        var total = 0f
+        // Turn right 270 deg in 5 deg steps while simultaneously pitching +/-80 deg
+        for (i in 1..54) {
+            val dYaw = Quat.fromAxisAngle(0f, 0f, -1f, Math.toRadians(5.0).toFloat())
+            val dPitch = Quat.fromAxisAngle(1f, 0f, 0f, Math.toRadians(if (i <= 27) 3.0 else -3.0).toFloat())
+            val next = q.mul(dYaw).mul(dPitch).normalized()
+            total += QuaternionSteeringMath.incrementalClockwiseTwistDeg(q, next)
+            q = next
+        }
+        assertEquals(270.0f, total, 1.5f)
+    }
 }

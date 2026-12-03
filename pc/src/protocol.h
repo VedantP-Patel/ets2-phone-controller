@@ -47,6 +47,7 @@ constexpr uint16_t SCHEDULE_FLAG_CAPS_KNOWN      = (1u << 0);
 constexpr uint16_t SCHEDULE_FLAG_COACH_SUPPORTED = (1u << 1);
 constexpr uint16_t SCHEDULE_FLAG_CLASSIC_UI      = (1u << 2);
 constexpr uint16_t SCHEDULE_FLAG_EV_POWERTRAIN   = (1u << 3);
+constexpr uint16_t SCHEDULE_FLAG_COACH_VEHICLE   = (1u << 4);
 
 // Downlink evFlags bits (PC -> Phone, byte [69])
 constexpr uint8_t EV_FLAG_POWERTRAIN_BEV = (1 << 0);
@@ -54,6 +55,7 @@ constexpr uint8_t EV_FLAG_REGEN_ACTIVE   = (1 << 1);
 constexpr uint8_t EV_FLAG_ADBLUE_NONE    = (1 << 2);
 constexpr uint8_t EV_FLAG_MOTOR_ACTIVE   = (1 << 3);
 constexpr uint8_t EV_FLAG_FUEL_LOW_SCS   = (1 << 4);
+constexpr uint8_t EV_FLAG_COACH_VEHICLE  = (1 << 5);
 
 constexpr uint16_t PORT_CONTROL     = 5005;
 constexpr uint16_t PORT_BEACON      = 5006;

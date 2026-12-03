@@ -90,6 +90,19 @@ object QuaternionSteeringMath {
     }
 
     /**
+     * Frame-to-frame incremental clockwise twist around device +Z: qDelta = qPrev.inv().mul(qCurr).
+     * Because frame-to-frame deltas are small (qDelta.w ~ 1.0), this is mathematically immune to
+     * +/-180 deg pitch/roll singularities that can snap distant-reference atan2(z, w) to full lock.
+     */
+    fun incrementalClockwiseTwistDeg(qPrev: Quat, qCurr: Quat): Float {
+        val qDelta = qPrev.inv().mul(qCurr)
+        val twistNormSq = qDelta.z * qDelta.z + qDelta.w * qDelta.w
+        if (twistNormSq < 0.01f) return 0.0f
+        val rawRad = -2.0 * atan2(qDelta.z.toDouble(), qDelta.w.toDouble())
+        return wrapAngle180(Math.toDegrees(rawRad).toFloat())
+    }
+
+    /**
      * Minimal angular distance in degrees between two unit quaternions, used for HAL glitch detection.
      */
     fun angularDistanceDeg(a: Quat, b: Quat): Float {
@@ -143,8 +156,8 @@ object QuaternionSteeringMath {
     ): Float {
         val curMag = sqrt(curGx * curGx + curGy * curGy)
         val refMag = sqrt(refGx * refGx + refGy * refGy)
-        val isUprightNow = refMag >= 2.2f || (curMag >= 5.0f && abs(curGz) < 7.8f)
-        if (isUprightNow && curMag >= 1.8f) {
+
+        val uprightDeg: Float? = if (curMag >= 1.8f) {
             val rx: Float
             val ry: Float
             if (refMag >= 2.2f) {
@@ -156,12 +169,23 @@ object QuaternionSteeringMath {
             }
             val gx = curGx / curMag
             val gy = curGy / curMag
-            return Math.toDegrees(atan2((rx * gy - ry * gx).toDouble(), (rx * gx + ry * gy).toDouble())).toFloat()
+            Math.toDegrees(atan2((rx * gy - ry * gx).toDouble(), (rx * gx + ry * gy).toDouble())).toFloat()
+        } else {
+            null
         }
+
         val flatSign = if (reverseLandscape) -1f else 1f
         val dGy = (curGy - refGy) * flatSign
         val baseSpan = sqrt(curGx * curGx + curGz * curGz).coerceAtLeast(2.5f)
-        return (Math.toDegrees(atan2(dGy.toDouble(), baseSpan.toDouble())).toFloat() * 1.45f).coerceIn(-80f, 80f)
+        val flatDeg = (Math.toDegrees(atan2(dGy.toDouble(), baseSpan.toDouble())).toFloat() * 1.45f).coerceIn(-80f, 80f)
+
+        if (uprightDeg == null) return flatDeg
+        if (refMag >= 2.2f) return uprightDeg
+
+        // Smooth blend across |curGz| in [6.5..8.5] so tilting never causes a sudden snap
+        val absGz = abs(curGz)
+        val flatWeight = ((absGz - 6.5f) / 2.0f).coerceIn(0.0f, 1.0f)
+        return uprightDeg * (1.0f - flatWeight) + flatDeg * flatWeight
     }
 }
 

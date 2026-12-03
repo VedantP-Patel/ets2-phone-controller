@@ -240,8 +240,10 @@ class MainActivity : ComponentActivity() {
                             steeringManager.isLeftBlinkerActive = telem.isLeftBlinker
                             steeringManager.isRightBlinkerActive = telem.isRightBlinker
 
-                            val isBusDetected = schedSnap.isCoachSupportedByGame &&
-                                (telem.busStageCount > 0 || (telem.passengerSatisfactionPct in 0..100))
+                            val isBusDetected = telem.isCoachVehicle ||
+                                schedSnap.isCoachVehicle ||
+                                (schedSnap.isCoachSupportedByGame &&
+                                    (telem.busStageCount > 0 || (telem.passengerSatisfactionPct in 0..100)))
 
                             val discreteChanged = telem.gear != lastUiTelem.gear ||
                                 telem.dashboardFlags != lastUiTelem.dashboardFlags ||
@@ -257,18 +259,12 @@ class MainActivity : ComponentActivity() {
                                 lastUiTelem = telem
                                 runOnUiThread {
                                     telemetry = telem
-                                    val coachSupported = tripSchedule.isCoachSupportedByGame
-                                    val (nextCoachMode, nextPrevBus) = if (!coachSupported && settings.autoDetectCoachMode) {
-                                        prevBusDetected = false
-                                        false to false
-                                    } else {
-                                        resolveCoachAutoDetect(
-                                            prevBusDetected = prevBusDetected,
-                                            currentBusDetected = isBusDetected,
-                                            currentCoachMode = settings.coachMode,
-                                            autoDetectEnabled = settings.autoDetectCoachMode
-                                        )
-                                    }
+                                    val (nextCoachMode, nextPrevBus) = resolveCoachAutoDetect(
+                                        prevBusDetected = prevBusDetected,
+                                        currentBusDetected = isBusDetected,
+                                        currentCoachMode = settings.coachMode,
+                                        autoDetectEnabled = settings.autoDetectCoachMode
+                                    )
                                     prevBusDetected = nextPrevBus
                                     if (nextCoachMode != settings.coachMode) {
                                         val updated = settings.copy(coachMode = nextCoachMode)
@@ -307,14 +303,6 @@ class MainActivity : ComponentActivity() {
                             latestSchedSnapshot = sched
                             runOnUiThread {
                                 tripSchedule = sched
-                                if (sched.isVersionCapsKnown && !sched.isCoachSupportedByGame &&
-                                    settings.autoDetectCoachMode && settings.coachMode
-                                ) {
-                                    val updated = settings.copy(coachMode = false)
-                                    settings = updated
-                                    liveCoachMode = false
-                                    settingsRepo.saveSettings(updated)
-                                }
                             }
                         },
                         onTrailUpdate = { list ->
@@ -410,19 +398,21 @@ class MainActivity : ComponentActivity() {
                             udpClient?.setButtonHeld(bit, pressed)
                             if (pressed) {
                                 if (bit == 23) audioSynth.playAirHornBlast()
-                                val pulseMs = when (bit) {
-                                    in setOf(15, 16, 60, 61, 62, 63) -> 140L
-                                    26, 27 -> 110L
-                                    else -> 65L
+                                if (bit !in setOf(61, 62)) {
+                                    val pulseMs = when (bit) {
+                                        in setOf(14, 15, 16, 60, 63) -> 200L
+                                        26, 27 -> 110L
+                                        else -> 65L
+                                    }
+                                    udpClient?.triggerPulse(bit, pulseMs)
                                 }
-                                udpClient?.triggerPulse(bit, pulseMs)
                             }
                         }
                     },
                     onPulseBit = { bit ->
                         if (bit == 23) audioSynth.playAirHornBlast()
                         val pulseMs = when (bit) {
-                            in setOf(15, 16, 60, 61, 62, 63) -> 140L
+                            in setOf(14, 15, 16, 60, 61, 62, 63) -> 200L
                             26, 27 -> 110L
                             else -> 65L
                         }
@@ -496,11 +486,11 @@ class MainActivity : ComponentActivity() {
                     },
                     onStepEts2Radio = { delta ->
                         val stepBit = if (delta > 0) 15 else 16
-                        val steps = abs(delta).coerceAtMost(12)
+                        val steps = abs(delta).coerceAtMost(16)
                         radioScope.launch {
                             repeat(steps) {
-                                udpClient?.triggerPulse(stepBit, 110L)
-                                delay(160L)
+                                udpClient?.triggerPulse(stepBit, 200L)
+                                delay(260L)
                             }
                         }
                     },

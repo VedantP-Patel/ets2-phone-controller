@@ -100,9 +100,8 @@ class SteeringManager(context: Context) : SensorEventListener {
     private var lastAccelTimestampNs: Long = 0L
     private var lastLinearAccelError: Float = 0f
 
-    private var qRef: Quat = Quat.IDENTITY
+    private var prevActiveQuat: Quat? = null
     private var isCalibrated: Boolean = false
-    private val twistUnwrapper = MultiTurnTwistUnwrapper(maxInternalAbsDeg = 1080f)
     private val accelUnwrapper = MultiTurnTwistUnwrapper(maxInternalAbsDeg = 1080f)
     private var angleBaseOffsetDeg: Float = 0f
     private var unclampedAngleDeg: Float = 0f
@@ -246,7 +245,7 @@ class SteeringManager(context: Context) : SensorEventListener {
      * Instant zero recalibration (< 1 ms): locks current posture (flat, 45 deg lap, or upright) as 0.0 deg.
      */
     fun calibrateCenter() {
-        activeQuaternion()?.let { qRef = it }
+        prevActiveQuat = activeQuaternion()
         if (hasGravitySample) {
             refGravity[0] = filteredGravity[0]
             refGravity[1] = filteredGravity[1]
@@ -255,7 +254,6 @@ class SteeringManager(context: Context) : SensorEventListener {
         angleBaseOffsetDeg = 0f
         unclampedAngleDeg = 0f
         anchoredAngleDeg = 0f
-        twistUnwrapper.reset(0f, 0f)
         accelUnwrapper.reset(0f, 0f)
         rawAngleDeg = 0f
         physicalAngleDeg = 0f
@@ -279,14 +277,13 @@ class SteeringManager(context: Context) : SensorEventListener {
         if (engaged) {
             isClutchEngaged = true
         } else {
-            activeQuaternion()?.let { qRef = it }
+            prevActiveQuat = activeQuaternion()
             if (hasGravitySample) {
                 refGravity[0] = filteredGravity[0]
                 refGravity[1] = filteredGravity[1]
                 refGravity[2] = filteredGravity[2]
             }
             angleBaseOffsetDeg = unclampedAngleDeg
-            twistUnwrapper.reset(0f, 0f)
             accelUnwrapper.reset(0f, 0f)
             isClutchEngaged = false
         }
@@ -349,6 +346,7 @@ class SteeringManager(context: Context) : SensorEventListener {
                         gameRotSpikeCount++
                         if (gameRotSpikeCount >= 5 && gameRotHealthy) {
                             gameRotHealthy = false
+                            prevActiveQuat = if (compFilterInitialized) compFilter.orientation else null
                             updateTierLabel()
                         }
                         return
@@ -366,15 +364,21 @@ class SteeringManager(context: Context) : SensorEventListener {
                 postureLabel = QuaternionSteeringMath.classifyPosture(ux, uy, uz)
 
                 if (!isCalibrated) {
-                    qRef = qCurr
                     calibrateCenter()
                     return
                 }
 
                 if (gameRotHealthy) {
                     if (isClutchEngaged) return
-                    val wrappedTwist = QuaternionSteeringMath.relativeClockwiseTwistDeg(qRef, qCurr)
-                    unclampedAngleDeg = angleBaseOffsetDeg + twistUnwrapper.update(wrappedTwist)
+                    val prevQ = prevActiveQuat
+                    if (prevQ == null) {
+                        prevActiveQuat = qCurr
+                        return
+                    }
+                    val dTheta = QuaternionSteeringMath.incrementalClockwiseTwistDeg(prevQ, qCurr)
+                    prevActiveQuat = qCurr
+                    if (abs(dTheta) > 25.0f && latestGyroMagDegPerSec < 120.0f) return
+                    unclampedAngleDeg = (unclampedAngleDeg + dTheta).coerceIn(-1080f, 1080f)
                     processFinalSteeringAngle(unclampedAngleDeg, nowNs)
                 }
             }
@@ -429,15 +433,22 @@ class SteeringManager(context: Context) : SensorEventListener {
                     compFilter.integrateGyro(cx, cy, cz, dt)
                     if (!gameRotHealthy) {
                         if (!isCalibrated) {
-                            qRef = compFilter.orientation
                             calibrateCenter()
                             return
                         }
                         val (ux, uy, uz) = compFilter.orientation.worldUpInDevice()
                         postureLabel = QuaternionSteeringMath.classifyPosture(ux, uy, uz)
                         if (isClutchEngaged) return
-                        val wrappedTwist = QuaternionSteeringMath.relativeClockwiseTwistDeg(qRef, compFilter.orientation)
-                        unclampedAngleDeg = angleBaseOffsetDeg + twistUnwrapper.update(wrappedTwist)
+                        val prevQ = prevActiveQuat
+                        if (prevQ == null) {
+                            prevActiveQuat = compFilter.orientation
+                            return
+                        }
+                        val dTheta = QuaternionSteeringMath.incrementalClockwiseTwistDeg(prevQ, compFilter.orientation)
+                        prevActiveQuat = compFilter.orientation
+                        if (abs(dTheta) <= 25.0f || latestGyroMagDegPerSec >= 120.0f) {
+                            unclampedAngleDeg = (unclampedAngleDeg + dTheta).coerceIn(-1080f, 1080f)
+                        }
                         processFinalSteeringAngle(unclampedAngleDeg, nowNs)
                     }
                 }
@@ -523,16 +534,13 @@ class SteeringManager(context: Context) : SensorEventListener {
         if (caster > 0.01f && currentSpeedKmh > 12f && abs(latestOmegaZDegPerSec) < 28f && abs(unclampedInputDeg) > 1.5f) {
             val speedNorm = (currentSpeedKmh / 80f).coerceIn(0.15f, 1f)
             val pullDeg = (unclampedInputDeg * caster * speedNorm * 0.012f).coerceIn(-0.45f, 0.45f)
+            unclampedAngleDeg -= pullDeg
             angleBaseOffsetDeg -= pullDeg
         }
 
         // Clamp ONLY the output mapped to the simulator wheel, NEVER the internal tracked angle!
         val clampedTarget = unclampedInputDeg.coerceIn(-halfLockDeg, halfLockDeg)
-        val stictionDeg = if (isHapticVibrating) 0.45f else if (abs(latestOmegaZDegPerSec) < 1.8f) 0.15f else 0.0f
-        val diff = clampedTarget - anchoredAngleDeg
-        if (abs(diff) > stictionDeg) {
-            anchoredAngleDeg = clampedTarget - sign(diff) * stictionDeg
-        }
+        anchoredAngleDeg = clampedTarget
 
         val smoothedAngle = filter.filter(anchoredAngleDeg, timestampNs * 1e-9)
         val totalAngle = if (settings.invertSteering) -smoothedAngle else smoothedAngle
